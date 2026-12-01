@@ -13,8 +13,9 @@ from gpf.api import Listing
 from gpf.markdown import split_sections, to_html
 from gpf.catalogue import (CatalogueError, Product, load_catalogue,
                            strip_json_comments)
-from gpf.crawl import (Ctx, FailFast, Feed, _fetch, _fetch_dirs, _group_bytes,
-                       _group_formats, _is_single_unit, _plan, _row_sort_key)
+from gpf.crawl import (Ctx, FailFast, Feed, crawl_product, _fetch, _fetch_dirs,
+                       _group_bytes, _group_formats, _is_single_unit, _plan,
+                       _row_sort_key)
 from gpf.rules import (GROUP_LEVELS, canonicalize_zones, surviving_levels,
                        zone_label, zone_sort_key)
 from gpf.model import (Entry, fmt_date, fmt_datetime, human_size, is_md5, is_md5_file,
@@ -1509,6 +1510,22 @@ class TestCrawlPlan(unittest.TestCase):
         folder = self._plan_root(self._feed("R", [self._sr("a")], [a]))
         self.assertIn("<th>Taille</th>", folder.body)
         self.assertIn("2.0 Kio", folder.body)
+
+    def test_crawl_product_puts_header_above_tree(self):
+        # l'en-tête est écrit avec la fiche, en tête de <main> ; --cloud-only y
+        # retrouve ensuite ses marqueurs.
+        import os
+        import tempfile
+        feeds = {"R": (1, "", [Entry(href="R/a.7z", title="a.7z")], True)}
+        header = f"<p>EN-TETE</p>{_CLOUD_START}encart{_CLOUD_END}<hr>"
+        with tempfile.TemporaryDirectory() as d:
+            crawl_product(Ctx(_FakeClient(feeds), d, footer=""), "R", d,
+                          [("Produit", 0)], header)
+            with open(os.path.join(d, "index.html"), encoding="utf-8") as f:
+                page = f.read()
+        self.assertIn(f"<main>\n{header}\n", page)
+        self.assertLess(page.index("<hr>"), page.index(">a.7z</a>"))
+        self.assertIn("NEUF", _splice_cloud(page, "NEUF"))
 
     def test_unreadable_subresource_gets_fallback_page(self):
         ok = self._feed("R/y", [Entry(href="R/y/1.7z", title="1.7z"),

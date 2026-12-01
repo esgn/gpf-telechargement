@@ -36,8 +36,6 @@ ASSETS_DIR = "assets"        # copié tel quel dans <out>/assets
 PAGES_DIR = "pages"          # Markdown des pages éditoriales
 TUTOS_DIR = "tutos"          # tutos/<id>.md : tutos de l'encart cloud-native
 PRIVACY_SLUG = "confidentialite"  # pages/confidentialite.md, publiée à /confidentialite/
-# Repère après lequel _prepend_body insère l'en-tête produit ; doit suivre render._PAGE.
-_MAIN_TAG = "<main>\n"
 # Marqueurs de l'encart cloud-native dans une fiche, que --cloud-only remplace.
 _CLOUD_START = "<!--cloud-native:start-->"
 _CLOUD_END = "<!--cloud-native:end-->"
@@ -255,12 +253,11 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
 
 def _build_product(ctx: Ctx, product, entry, prod_dir, title, theme_label,
                    cloud_html: str = "") -> None:
-    """Fiche produit : crawl de l'arborescence, puis insertion en haut de la page de
-    l'en-tête du produit et de l'encart `cloud_html`."""
-    crawl_product(ctx, entry.href, prod_dir, _product_crumbs(theme_label, title))
+    """Fiche produit : en-tête du produit et encart `cloud_html`, puis arborescence de
+    téléchargement."""
     cloud_section = f"{_CLOUD_START}{cloud_html}{_CLOUD_END}" if cloud_html else ""
     header = render.product_header(product) + cloud_section + "<hr>"
-    _prepend_body(os.path.join(prod_dir, "index.html"), header)
+    crawl_product(ctx, entry.href, prod_dir, _product_crumbs(theme_label, title), header)
 
 
 def _splice_cloud(page: str, inner: str) -> str | None:
@@ -354,19 +351,6 @@ def _build_page(ctx: Ctx, product, prod_dir, title, theme_label) -> None:
         body = to_html(f.read())
     crumbs = render.breadcrumb(_product_crumbs(theme_label, title))
     ctx.write_page(prod_dir, title, body, crumbs)
-
-
-def _prepend_body(index_path: str, html_fragment: str) -> None:
-    """Insère `html_fragment` juste après <main> dans une page déjà écrite. Lève une
-    erreur si le repère manque, plutôt que de perdre l'en-tête en silence."""
-    with open(index_path, encoding="utf-8") as f:
-        page = f.read()
-    if _MAIN_TAG not in page:
-        raise RuntimeError(f"repère {_MAIN_TAG!r} absent de {index_path} "
-                           "(gabarit render._PAGE modifié ?)")
-    page = page.replace(_MAIN_TAG, _MAIN_TAG + html_fragment + "\n", 1)
-    with open(index_path, "w", encoding="utf-8") as f:
-        f.write(page)
 
 
 def _write_theme_pages(ctx: Ctx, cat: Catalogue, sections) -> None:

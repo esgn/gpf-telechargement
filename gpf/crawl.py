@@ -84,12 +84,14 @@ class Folder:
     prune: bool = True                  # supprimer les sous-dossiers absents de subdirs
 
 
-def crawl_product(ctx: Ctx, feed_url: str, fs_dir: str, crumbs) -> None:
+def crawl_product(ctx: Ctx, feed_url: str, fs_dir: str, crumbs, header: str) -> None:
     """Construit dans `fs_dir` l'arborescence du produit dont `feed_url` est la
-    ressource. `crumbs` : fil d'Ariane [(libellé, crans à remonter)] de sa fiche."""
+    ressource. `crumbs` : fil d'Ariane [(libellé, crans à remonter)] de sa fiche ;
+    `header` : haut de la fiche, au-dessus de l'arborescence."""
     feed = _fetch(ctx, feed_url, crumbs[-1][0], ctx.client.all_entries(feed_url))
     folder = _plan(ctx, feed, crumbs, flatten=False)
     assert isinstance(folder, Folder)        # flatten=False
+    folder.body = f"{header}\n{folder.body}"
     _write(ctx, fs_dir, folder)
 
 
