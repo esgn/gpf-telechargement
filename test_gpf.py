@@ -934,7 +934,8 @@ class TestRender(unittest.TestCase):
             page = open(os.path.join(d, "index.html"), encoding="utf-8").read()
         self.assertIn('id="theme-toggle"', page)               # le bouton
         self.assertIn("localStorage.setItem('theme'", page)    # la mémorisation
-        self.assertIn("dataset.theme=t", page)                 # l'anti-flash
+        # l'anti-flash : thème mémorisé appliqué dans <head>, avant l'affichage
+        self.assertLess(page.index("localStorage.getItem('theme')"), page.index("</head>"))
 
     def test_home_body_intro_rendered_and_escaped(self):
         html = render.home_body([], site_title="T", intro="Salut & <bienvenue>",
@@ -994,8 +995,8 @@ class TestRender(unittest.TestCase):
         self.assertTrue(s.endswith('<script data-goatcounter="https://stats.example.org/count"'
                                    ' async src="//stats.example.org/count.js"></script>'))
         # le bouton pose ou retire la clé que count.js lit avant chaque envoi
-        self.assertIn("k='skipgc'", s)
-        self.assertIn("localStorage.setItem(k,'t')", s)
+        self.assertIn("k = 'skipgc'", s)
+        self.assertIn("localStorage.setItem(k, 't')", s)
         self.assertIn("localStorage.removeItem(k)", s)
         # hôte vide : ni comptage, ni bouton
         self.assertEqual(render.render_goatcounter(""), "")

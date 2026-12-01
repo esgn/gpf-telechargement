@@ -292,8 +292,9 @@ gpf/
   rules.py          règles d'affichage déclaratives (classement, repli, fusion DROM, tri)
   crawl.py          crawl récursif d'un produit → arborescence (applique gpf/rules)
   cloud.py          lecture ciblée du service chunk, choix des éditions et couches
-  render.py         templates HTML (string.Template) + feuille CSS partagée style.css
-                    (dark/responsive), thème et copie JS inline, favicon, robots.txt
+  render.py         templates HTML (string.Template), favicon, robots.txt
+  static/           feuille CSS partagée style.css (dark/responsive) et scripts du
+                    thème et de la copie, insérés dans les pages
   validate.py       détection de dérive des deux services (--check)
 test_gpf.py         tests du catalogue, du crawl, du rendu et de l'accès direct (sans réseau)
 .github/workflows/

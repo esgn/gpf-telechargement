@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import os
+import shutil
 from dataclasses import dataclass, field
 from string import Template
 
@@ -51,527 +52,28 @@ class Card:
     producers: list[dict] = field(default_factory=list)   # [{name, logo}] du catalogue
 
 # --------------------------------------------------------------------------- #
-# Tout le style du site, écrit dans style.css par write_stylesheet.
+# Fichiers statiques de gpf/static : style.css, copié à la racine du site, et les
+# scripts, insérés dans les pages.
 # --------------------------------------------------------------------------- #
 
-CSS = """
-/* Palette claire par défaut. Le mode sombre s'applique de deux façons, dans cet
-   ordre de priorité : (1) préférence OS via prefers-color-scheme si l'utilisateur
-   n'a rien choisi ; (2) choix explicite via data-theme sur <html>, posé par le
-   bouton — data-theme gagne toujours, dans les DEUX sens (forcer clair ou sombre). */
-:root {
-  --bg:#ffffff; --fg:#1a1a1a; --muted:#5b6470; --border:#e4e7eb;
-  --link:#0b57d0; --row:#f7f8fa; --code:#f0f2f5; --accent:#0b57d0;
-  --card:#ffffff; --shadow:0 1px 2px rgba(0,0,0,.06);
-  /* Carte de produit arrêté : fond et bordure ambrés discrets pour la distinguer
-     sans crier ; le badge « Arrêté » reprend ces mêmes tons plus soutenus. */
-  --retired-card:#fbf6ec; --retired-border:#e7d9b8; --retired-badge:#8a6d1f;
-  /* Encart « accès direct » cloud-native + badge de carte : fond bleuté dérivé de
-     l'accent, distinct du flux normal sans le concurrencer. */
-  --panel-bg:#f1f6fe; --panel-border:#cadffb;
-  --code-comment:#137333;   /* commentaires des blocs de code, en vert */
-  --ok:#137333;             /* confirmation « Copié » (même vert que les commentaires) */
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg:#14171c; --fg:#e6e8eb; --muted:#98a2b3; --border:#2a2f37;
-    --link:#8ab4ff; --row:#1a1e24; --code:#20252d; --accent:#8ab4ff;
-    --card:#191d23; --shadow:none;
-    --retired-card:#221e15; --retired-border:#3a3320; --retired-badge:#d9bd74;
-    --panel-bg:#161d2a; --panel-border:#2c3b52;
-    --code-comment:#7ee787;
-    --ok:#7ee787;
-  }
-}
-:root[data-theme="dark"] {
-  --bg:#14171c; --fg:#e6e8eb; --muted:#98a2b3; --border:#2a2f37;
-  --link:#8ab4ff; --row:#1a1e24; --code:#20252d; --accent:#8ab4ff;
-  --card:#191d23; --shadow:none;
-  --retired-card:#221e15; --retired-border:#3a3320; --retired-badge:#d9bd74;
-  --panel-bg:#161d2a; --panel-border:#2c3b52;
-  --code-comment:#7ee787;
-  --ok:#7ee787;
-}
-* { box-sizing:border-box; }
-body {
-  margin:0 auto; max-width:64rem; padding:1.5rem clamp(1rem,4vw,2.5rem) 4rem;
-  background:var(--bg); color:var(--fg);
-  font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-}
-a { color:var(--link); text-decoration:none; }
-a:hover { text-decoration:underline; }
-a:visited { color:var(--link); }
-/* Liens dans le corps de texte (pages éditoriales Markdown) : une URL longue sans
-   espace ne doit pas pousser la page en largeur — on la laisse se couper. Ciblé sur
-   les paragraphes pour ne pas toucher la navigation (fil d'Ariane, cartes, thèmes). */
-main p a { overflow-wrap:anywhere; }
-h1 { font-size:1.7rem; line-height:1.2; margin:0 0 .4rem; }
-h2 { font-size:1.15rem; margin:2.2rem 0 .8rem; }
-p { margin:.5rem 0; }
-/* Pages éditoriales : plus d'air entre le titre et le 1ᵉʳ paragraphe de contenu.
-   Exclut p.lead (chapô d'accueil / résumé de fiche), volontairement rapproché du h1. */
-main h1 + p:not(.lead) { margin-top:1rem; }
-hr { border:0; border-top:1px solid var(--border); margin:2rem 0; }
-code { background:var(--code); padding:.1em .35em; border-radius:4px;
-       font-size:.85em; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
-/* Bloc de code (```… en Markdown → <pre><code>), pour les pages éditoriales comme
-   pour les tutos cloud-native : boîte qui défile en largeur (le code long ne pousse
-   jamais la page). Le fond/padding du <code> inline est neutralisé dans un <pre>. */
-pre { margin:.6rem 0; overflow-x:auto; background:var(--code); border:1px solid var(--border);
-      border-radius:8px; padding:.75rem .9rem; font-size:.85em; line-height:1.5;
-      font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
-pre code { background:none; padding:0; border-radius:0; font-size:1em; }
-/* Coloration légère des blocs de code : seules les lignes de commentaire (# ou --,
-   cf. gpf.markdown._highlight_code) passent en vert, lisible en clair comme en sombre. */
-pre .tok-comment { color:var(--code-comment); }
-/* Bouton « Copier » posé par JS (_CODE_COPY_JS) en haut à droite d'un bloc de code :
-   icône « deux carrés » (convention presse-papiers), qui passe en ✓ vert un court
-   instant après copie. .code-wrap (position:relative) le tient hors du <pre> qui défile.
-   L'icône est un MASQUE SVG teinté par currentColor → suit le thème clair/sombre. */
-.code-wrap { position:relative; }
-.code-copy { position:absolute; top:.4rem; right:.4rem; cursor:pointer;
-  display:inline-flex; align-items:center; justify-content:center;
-  width:1.7rem; height:1.7rem; padding:0; line-height:0;
-  color:var(--muted); background:var(--card);
-  border:1px solid var(--border); border-radius:6px;
-  opacity:.6; transition:opacity .15s, color .15s, border-color .15s; }
-.code-copy::before { content:""; width:.95rem; height:.95rem; background-color:currentColor;
-  -webkit-mask:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>') center/contain no-repeat;
-          mask:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>') center/contain no-repeat; }
-.code-wrap:hover .code-copy { opacity:1; }
-.code-copy:hover { color:var(--accent); border-color:var(--accent); }
-.code-copy:focus-visible { opacity:1; outline:2px solid var(--accent); outline-offset:2px; }
-/* Confirmation : coche verte un court instant (classe .copied posée par le JS). */
-.code-copy.copied { opacity:1; color:var(--code-comment); border-color:var(--code-comment); }
-.code-copy.copied::before {
-  -webkit-mask-image:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
-          mask-image:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'); }
+_STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
-nav.crumbs { font-size:.9rem; color:var(--muted); margin-bottom:1.2rem;
-             word-break:break-word; }
-nav.crumbs a { color:var(--muted); }
-nav.crumbs a:hover { color:var(--link); }
-nav.crumbs span[aria-current] { color:var(--fg); }
 
-/* Pas de max-width ici : le chapô suit la largeur du contenu (body, 64rem), aligné
-   avec les cartes et le pied de page — plutôt qu'un bloc plus étroit isolé. */
-p.lead { color:var(--muted); font-size:1.05rem; }
-/* Sommaire de thèmes (accueil) : puces compactes qui défilent vers la section
-   correspondante (liens #ancre, même page). Discret, ne pousse pas les cartes trop bas. */
-nav.theme-nav { display:flex; flex-wrap:wrap; gap:.4rem .5rem; margin:1.1rem 0 1.8rem; }
-nav.theme-nav a { font-size:.85rem; color:var(--muted); text-decoration:none;
-                  padding:.2rem .6rem; border:1px solid var(--border);
-                  border-radius:999px; background:var(--row); white-space:nowrap; }
-nav.theme-nav a:hover { color:var(--link); border-color:var(--accent); }
-/* Bandeau « produit arrêté » en tête de fiche : même palette ambrée que les cartes. */
-p.retired-banner { max-width:46rem; margin:.6rem 0; padding:.6rem .85rem;
-                   font-size:.95rem; color:var(--fg);
-                   background:var(--retired-card);
-                   border:1px solid var(--retired-border);
-                   border-left:3px solid var(--retired-badge); border-radius:6px; }
-p.retired-banner strong { color:var(--retired-badge); }
+def _script(name: str) -> str:
+    """Balise <script> du fichier `name` de gpf/static, sans son indentation, ses
+    lignes vides ni ses lignes de commentaire."""
+    with open(os.path.join(_STATIC_DIR, name), encoding="utf-8") as f:
+        lines = [line.strip() for line in f]
+    code = "\n".join(line for line in lines if line and not line.startswith("//"))
+    return f"<script>{code}</script>"
 
-/* Accueil : sections thématiques + grille de cartes produit */
-section.theme { margin-top:2.2rem; }
-/* Le titre de thème est un lien vers sa page : couleur de texte normale, il ne se
-   colore et se souligne qu'au survol (pour ne pas alourdir la hiérarchie). */
-section.theme h2 a { color:inherit; }
-section.theme h2 a:hover { color:var(--link); }
-ul.grid { list-style:none; margin:0; padding:0; display:grid; gap:.8rem;
-          grid-template-columns:repeat(auto-fill,minmax(17rem,1fr)); }
-ul.grid li { margin:0; }
-a.card { display:flex; flex-direction:column; height:100%; padding:.9rem 1rem;
-         border:1px solid var(--border); border-radius:10px; background:var(--card);
-         box-shadow:var(--shadow); color:inherit; }
-a.card:hover { border-color:var(--accent); text-decoration:none; }
-/* En-tête de carte : titre à gauche, badge producteur à droite (flex, robuste). */
-a.card .card-head { display:flex; align-items:flex-start; justify-content:space-between;
-                    gap:1rem; }
-a.card strong { font-size:1.02rem; color:var(--link); }
-/* margin-bottom : garantit un minimum d'air entre la fin du résumé et le filet du
-   pied, même quand la carte est « pleine » (margin-top:auto du pied ne laisse alors
-   aucun espace). */
-a.card .summary { margin-top:.25rem; margin-bottom:.9rem; font-size:.9rem;
-                  color:var(--muted); }
-/* Pied de carte « Mise à jour » : détaché du corps par un filet (border-top) qui
-   court bord à bord (marges négatives = padding de la carte). Poussé en bas
-   (margin-top:auto) pour aligner les cartes d'une même rangée. */
-a.card .update { margin-top:auto; padding:.5rem 1rem 0; margin-left:-1rem;
-                 margin-right:-1rem; border-top:1px solid var(--border);
-                 font-size:.8rem; color:var(--muted); font-style:italic; }
-/* Badge producteur : logo (img) ou nom, calé en haut à droite. flex-shrink:0
-   pour qu'il ne s'écrase pas ; le titre prend la place restante. Le gap sépare
-   les logos entre eux (coédition IGN + INSEE) pour qu'ils ne se touchent pas. */
-a.card .producer { flex:0 0 auto; max-width:50%; font-size:.78rem;
-                   color:var(--muted); text-align:right;
-                   display:flex; align-items:center; gap:.7rem;
-                   justify-content:flex-end; flex-wrap:wrap; }
-/* height (et non max-height) : le logo SVG n'a pas de dimensions intrinsèques
-   (viewBox seul) ; sans hauteur imposée, width:auto s'effondre à 0 en flex et
-   l'image devient invisible. Hauteur fixe → largeur calculée par le ratio. */
-a.card .producer img { display:block; height:0.8rem; max-width:100%;
-                       width:auto; margin-left:auto; opacity:.65; }
 
-/* Produit arrêté : carte au fond ambré, distincte du flux principal. Affichée en
-   ligne avec les autres pour l'instant (pas de masquage) ; le badge « Arrêté » et le
-   fond signalent le statut. */
-a.card.card--retired { background:var(--retired-card);
-                       border-color:var(--retired-border); }
-a.card.card--retired:hover { border-color:var(--retired-badge); }
-/* Badge « Arrêté » calé à gauche de la ligne d'en-tête, avant le titre. */
-a.card .retired-flag { display:inline-block; font-size:.7rem; font-weight:600;
-                       letter-spacing:.02em; text-transform:uppercase;
-                       color:var(--retired-badge); border:1px solid var(--retired-border);
-                       border-radius:5px; padding:.05rem .35rem; margin-bottom:.35rem;
-                       align-self:flex-start; }
-
-/* Fiche produit : liens de spécification. Taille alignée sur table.listing (.94rem) :
-   registre « utilitaire », un cran sous le texte courant mais au-dessus de p.meta. */
-ul.specs { list-style:none; margin:.5rem 0; padding:0; font-size:.94rem; }
-ul.specs li { margin:.3rem 0; }
-/* L'emoji est posé dans le HTML (par type de doc, cf. _spec_icon), pas en ::before,
-   pour pouvoir varier d'une ligne à l'autre. */
-ul.specs .spec-icon { font-style:normal; }
-p.meta { font-size:.9rem; color:var(--muted); }
-
-/* Listing de fichiers/dossiers */
-table.listing { width:100%; border-collapse:collapse; font-size:.94rem; margin-top:.5rem; }
-/* Filet anti-débordement : nom et MD5 étant en nowrap (voir plus bas), un tableau plus
-   large que son conteneur défile DANS ce cadre, sans jamais pousser la page en largeur.
-   Le mode « cartes » (≤768px) repasse .scroll en overflow-x:visible (rien ne déborde). */
-.scroll { overflow-x:auto; }
-.listing th, .listing td { padding:.5rem; border-bottom:1px solid var(--border);
-                           text-align:left; vertical-align:top; }
-.listing th { color:var(--muted); font-weight:600; white-space:nowrap; }
-.listing tbody tr:hover { background:var(--row); }
-/* Taille : chiffres alignés à droite. Pas de nowrap → elle peut s'enrouler (« 4.0 Gio »
-   → deux lignes) pour céder la largeur au nom et au MD5 quand la place manque. */
-.listing td.num { text-align:right; font-variant-numeric:tabular-nums; }
-/* MD5 : hash de 32 car. gardé sur une seule ligne (jamais cassé). Le nom de
-   fichier absorbe la contrainte de largeur et se coupe proprement (aux séparateurs
-   _ - . via overflow-wrap:anywhere, plutôt qu'en plein milieu d'un mot). */
-.listing td.md5 code { color:var(--muted); white-space:nowrap; }
-/* Sur mobile (mode « cartes empilées » ci-dessous), une longue chaîne sans espace doit
-   pouvoir se couper aux séparateurs (_ - .) pour ne pas déborder l'écran étroit. */
-.listing td:first-child a { overflow-wrap:anywhere; }
-/* >768px (rendu tableau) : on protège NOM et MD5 (jamais coupés) ; Modifié le et Taille
-   cèdent (s'enroulent) quand la place manque. En layout auto, un contenu en nowrap
-   réclame toute sa largeur, un contenu enroulable se réduit à son mot le plus long : Nom
-   (nowrap ici) et MD5 (nowrap plus haut) gardent donc la priorité, la date et la taille
-   se tassent en premier. Scopé >768px : en mode cartes, le nom occupe toute la largeur
-   et DOIT pouvoir s'enrouler (écran étroit). */
-@media (min-width:769px) {
-  .listing td:first-child { white-space:nowrap; }
-}
-/* Dossier signalé par 📁 (préfixe) + le suffixe « / ». Fichier signalé par une
-   petite icône « document » (SVG inline en data-URI, fond blanc + contour sombre)
-   posée en ::before — définie une seule fois dans le CSS, donc légère même sur un
-   listing de milliers de fichiers. `:not(.dir)` évite tout conflit avec le 📁. */
-.listing a.dir::before { content:"📁 "; }
-.listing a.dir::after { content:"/"; color:var(--muted); }
-.listing td:first-child a:not(.dir)::before {
-  content:""; display:inline-block; width:.72em; height:.9em;
-  margin-right:.4em; vertical-align:-.12em;
-  background:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 265 323"><path fill="%23fff" stroke="%231a1a1a" stroke-width="14" d="M13 24.12v274.76c0 6.16 5.87 11.12 13.17 11.12H239c7.3 0 13.17-4.96 13.17-11.12V136.15S132.6 13 128.37 13H26.17C18.87 13 13 17.96 13 24.12z"/></svg>') no-repeat center/contain;
-}
-.up { display:inline-block; margin:.4rem 0 .2rem; }
-/* Listing de NAVIGATION (niveaux zone/date/radiométrie, cf. render.nav_table) :
-   réutilise table.listing. La colonne « Formats disponibles » résume ce qu'on
-   trouvera en dessous ; texte discret pour ne pas concurrencer le nom (lien). */
-.listing td.formats { color:var(--muted); }
-
-/* --------------------------------------------------------------------------- */
-/* Accès cloud-native : badge de carte (⚡) + encart « accès direct » repliable  */
-/* en tête de fiche. Fond bleuté (--panel-*), distinct du flux normal. cf.        */
-/* render.cloud_block et gpf.cloud.                                              */
-/* --------------------------------------------------------------------------- */
-/* Badge de carte : signale un produit interrogeable à distance, sous le titre. */
-a.card .cloud-badge { align-self:flex-start; display:inline-flex; align-items:center;
-  gap:.3rem; margin:.5rem 0 0; font-size:.7rem; font-weight:600; letter-spacing:.02em;
-  color:var(--accent); background:var(--panel-bg); border:1px solid var(--panel-border);
-  border-radius:999px; padding:.12rem .55rem; }
-
-/* Encart : <details> replié par défaut, liseré accent à gauche (comme le bandeau
-   « produit arrêté », mais en bleu accent). */
-details.cloud-dt { border:1px solid var(--panel-border); border-left:3px solid var(--accent);
-  border-radius:10px; background:var(--panel-bg); margin:1.4rem 0; }
-details.cloud-dt > summary { list-style:none; cursor:pointer; display:flex;
-  align-items:center; gap:.5rem; flex-wrap:wrap; padding:.7rem .9rem; }
-details.cloud-dt > summary::-webkit-details-marker { display:none; }
-details.cloud-dt > summary:focus-visible { outline:2px solid var(--accent);
-  outline-offset:2px; border-radius:8px; }
-.cloud-bolt { font-size:1.05rem; }
-.cloud-sum { flex:1; min-width:12rem; font-size:.93rem; }
-.cloud-tag { font-size:.68rem; font-weight:600; letter-spacing:.03em;
-  text-transform:uppercase; color:var(--accent); background:var(--card);
-  border:1px solid var(--panel-border); border-radius:999px; padding:.1rem .5rem;
-  white-space:nowrap; }
-/* Repère d'ouverture : le marqueur natif du <details> est retiré (list-style:none),
-   on le remplace par un « Afficher ▾ / Masquer ▴ » explicite (couleur accent) — sinon
-   le résumé passe pour une bannière figée et l'utilisateur ne devine pas qu'il déplie. */
-.cloud-disclose { font-size:.8rem; font-weight:600; color:var(--accent); white-space:nowrap; }
-details.cloud-dt:not([open]) > summary .cloud-disclose::after { content:"Afficher ▾"; }
-details.cloud-dt[open] > summary .cloud-disclose::after { content:"Masquer ▴"; }
-details.cloud-dt > summary:hover .cloud-disclose { text-decoration:underline; }
-.cloud-body { padding:0 1.05rem 1rem; }
-.cloud-meta { font-size:.82rem; color:var(--muted); margin:.1rem 0 .3rem; }
-.cloud-how { font-size:.85rem; color:var(--muted); margin:.5rem 0 .2rem; }
-details.cloud-couches { margin-top:.7rem; }
-details.cloud-couches > summary { cursor:pointer; font-size:.85rem; font-weight:600;
-  color:var(--accent); }
-details.cloud-couches > summary:focus-visible { outline:2px solid var(--accent);
-  outline-offset:2px; border-radius:4px; }
-/* Tutos en ONGLETS, 100% CSS (radios cachés + sélecteur ~ sur :checked), placés
-   AU-DESSUS de la liste des couches. Un onglet = une section « ## » du Markdown
-   tutos/<produit>.md (cf. gpf.markdown.split_sections) ; règles génériques jusqu'à 4
-   onglets. Sans JS : si le CSS ou le JS venait à manquer, chaque panneau reste
-   atteignable (le premier est affiché par défaut, les radios sont navigables). */
-details.cloud-tuto { margin-top:.7rem; }
-details.cloud-tuto > summary { cursor:pointer; font-size:.85rem; font-weight:600;
-  color:var(--accent); }
-details.cloud-tuto > summary:focus-visible { outline:2px solid var(--accent);
-  outline-offset:2px; border-radius:4px; }
-.cloud-tuto-intro { font-size:.85rem; color:var(--muted); margin:.5rem 0 .1rem; }
-.cloud-tabs { margin-top:.6rem; }
-/* Radio caché mais focusable (pas display:none) : le label sert de bouton d'onglet. */
-.cloud-tab-radio { position:absolute; opacity:0; pointer-events:none; }
-.cloud-tab-label { display:inline-block; cursor:pointer; font-size:.85rem; font-weight:500;
-  color:var(--muted); padding:.35rem .7rem; border-bottom:2px solid transparent; }
-.cloud-tab-label:hover { color:var(--fg); }
-.cloud-tab-radio:checked + .cloud-tab-label { color:var(--accent);
-  border-bottom-color:var(--accent); font-weight:600; }
-.cloud-tab-radio:focus-visible + .cloud-tab-label { outline:2px solid var(--accent);
-  outline-offset:2px; border-radius:4px; }
-.cloud-tab-panels { border-top:1px solid var(--panel-border); padding-top:.3rem; }
-.cloud-tab-panel { display:none; font-size:.9rem; }
-.cloud-tab-panel p { margin:.3rem 0; color:var(--muted); }
-/* Onglet i coché → panneau i visible (position à position). Énumération FIGÉE jusqu'à
-   MAX_CLOUD_TABS onglets ; _cloud_tabs tronque au-delà (un 5e onglet coché décocherait le
-   1er sans qu'aucune règle n'affiche son panneau → corps de tuto vide). */
-.cloud-tab-radio:nth-of-type(1):checked ~ .cloud-tab-panels > .cloud-tab-panel:nth-child(1),
-.cloud-tab-radio:nth-of-type(2):checked ~ .cloud-tab-panels > .cloud-tab-panel:nth-child(2),
-.cloud-tab-radio:nth-of-type(3):checked ~ .cloud-tab-panels > .cloud-tab-panel:nth-child(3),
-.cloud-tab-radio:nth-of-type(4):checked ~ .cloud-tab-panels > .cloud-tab-panel:nth-child(4) {
-  display:block; }
-/* Bouton « Copier » : un <a href> réel (l'URL du fichier) stylé en bouton. Le href
-   alimente l'aperçu natif de l'URL dans la barre d'état du navigateur au survol (comme
-   l'arbre de téléchargement) et le « Copier le lien » du menu contextuel ; mais un clic
-   gauche COPIE l'URL (le JS fait preventDefault) au lieu de télécharger ces fichiers de
-   plusieurs Gio. */
-.cloud-copy { cursor:pointer; display:inline-block; text-decoration:none;
-  font:inherit; font-size:.8rem; font-weight:600;
-  color:var(--accent); background:transparent; border:1px solid var(--panel-border);
-  border-radius:6px; padding:.15rem .5rem; white-space:nowrap;
-  transition:color .15s ease, border-color .15s ease; }
-/* <a> stylé en bouton : on neutralise le soulignement au survol et la couleur :visited
-   hérités des liens globaux (a:hover / a:visited), pour un rendu identique à l'ancien
-   <button>. Seule la bordure réagit au survol. */
-.cloud-copy:hover, .cloud-copy:visited { text-decoration:none; color:var(--accent); }
-.cloud-copy:hover { border-color:var(--accent); }
-.cloud-copy:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-/* Confirmation après clic (classe posée ~1,2 s par le JS) : le contrôle passe au vert.
-   Juste après le clic le curseur est encore dessus, donc .cloud-copy:hover s'applique
-   aussi. Les deux sélecteurs ont la MÊME spécificité (0,2,0) — :hover est une pseudo-
-   classe, elle compte comme une classe : (une classe + :hover) = (deux classes). C'est
-   donc l'ORDRE SOURCE qui tranche : .cloud-copied est déclarée après :hover → l'emporte. */
-.cloud-copy.cloud-copied { color:var(--ok); border-color:var(--ok); }
-.cloud-none { color:var(--muted); }
-/* Colonnes de format (2e, 3e…) : compactes, calées à droite (comme .num). */
-table.cloud-layers th:not(:first-child),
-table.cloud-layers td:not(:first-child) { text-align:right; white-space:nowrap; width:1%; }
-/* Mode « cartes » (≤768px) : la table est délinéarisée (bloc média en fin de CSS) et
-   les cellules de format passeraient inline, collées (« Copier FlatGeoBuf : … »). On
-   les remet en bloc, une par ligne sous le nom de couche, alignées à gauche et espacées. */
-@media (max-width:768px) {
-  table.cloud-layers td[data-label] { display:block; width:auto; text-align:left;
-    margin:.35rem 0 0; }
-}
-
-footer { margin-top:3rem; padding-top:1.2rem; border-top:1px solid var(--border);
-         font-size:.85rem; color:var(--muted); }
-/* Bouton « Ne plus compter mes visites » (posé par le script de render_goatcounter) :
-   un vrai <button>, utilisable au clavier, habillé comme un lien du pied de page. */
-footer .gc-optout { font:inherit; color:var(--link); background:none; border:0;
-  padding:0; cursor:pointer; }
-footer .gc-optout:hover { text-decoration:underline; }
-footer .gc-optout:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-
-/* Coin haut-droit : icône GitHub (lien vers le dépôt) à gauche de l'interrupteur
-   clair/sombre. L'interrupteur est fixé à la fenêtre ; le groupe, lui, reste en haut
-   de page (absolute) : l'icône défile avec le contenu et ne le recouvre jamais. Le
-   groupe reprend donc la position (top, right) et la hauteur de l'interrupteur, et
-   réserve sa largeur (padding-right) pour que l'icône se cale juste à sa gauche. */
-.top-actions { position:absolute; top:1.25rem; right:2rem; height:1.9rem;
-               padding-right:calc(3.4rem + .9rem);
-               display:flex; align-items:center; gap:.9rem; }
-/* Icône GitHub en gris muted, à la couleur du texte au survol. display:flex : le SVG
-   n'est pas rogné par la hauteur de ligne. Le préfixe .top-actions fait primer ces
-   règles sur a:visited, qui passerait l'icône en bleu une fois le dépôt visité. */
-.top-actions .repo-link { display:flex; color:var(--muted); }
-.top-actions .repo-link:hover { color:var(--fg); }
-.top-actions .repo-link:focus-visible { outline:2px solid var(--accent); outline-offset:2px;
-                                        border-radius:4px; }
-/* Au-dessus de 768 px, le coin haut-droit empiète sur la colonne de contenu quand la
-   fenêtre est étroite : le fil d'Ariane lui réserve sa place (largeur du coin, moins la
-   marge du body, plus un peu d'air) et passe à la ligne avant au lieu de glisser
-   dessous. En dessous, le coin est en float et le fil s'enroule déjà à sa gauche. */
-@media (min-width:769px) { nav.crumbs { padding-right:6.5rem; } }
-
-/* Bouton de bascule clair/sombre, fixé en haut à droite. Discret mais détaché du
-   fond : fond légèrement teinté (--row, distinct du blanc de la page), bordure plus
-   soutenue et ombre portée explicite (--shadow est nul en sombre, d'où une valeur
-   propre ici) pour qu'il ne se fonde pas — surtout en thème clair sur fond blanc. */
-/* Interrupteur clair/sombre : une pilule (le <button>) + une poignée ronde blanche
-   (::before) qui glisse, portant l'icône de l'état courant (::after : lune en clair,
-   soleil en sombre). Le thème effectif a 3 sources, dans cet ordre de priorité :
-   data-theme=light, data-theme=dark, sinon prefers-color-scheme. On décline donc la
-   position de la poignée et l'icône pour ces 3 cas (comme la palette plus haut). */
-#theme-toggle {
-  /* Calé dans le coin haut-droit de la fenêtre, avec une marge pour le décoller. */
-  position:fixed; top:1.25rem; right:2rem; z-index:10;
-  width:3.4rem; height:1.9rem; padding:0; border:none; border-radius:1rem;
-  background:#bcd7f5; cursor:pointer; box-shadow:inset 0 1px 3px rgba(0,0,0,.18);
-  transition:background .2s;
-}
-#theme-toggle:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-/* La poignée : disque blanc, calé à gauche (état clair par défaut). */
-#theme-toggle::before {
-  content:""; position:absolute; top:.2rem; left:.2rem;
-  width:1.5rem; height:1.5rem; border-radius:50%;
-  background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.3);
-  transition:left .2s;
-}
-/* L'icône, centrée sur la poignée, suit son déplacement. */
-#theme-toggle::after {
-  content:"☀️"; position:absolute; top:0; left:.2rem;
-  width:1.5rem; height:1.9rem; display:flex; align-items:center;
-  justify-content:center; font-size:.95rem; transition:left .2s;
-}
-/* --- État SOMBRE : track nuit, poignée + icône à droite, lune. --- */
-:root[data-theme="dark"] #theme-toggle { background:#2a2f42; }
-:root[data-theme="dark"] #theme-toggle::before { left:calc(100% - 1.7rem); }
-:root[data-theme="dark"] #theme-toggle::after  { left:calc(100% - 1.7rem); content:"🌙"; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) #theme-toggle { background:#2a2f42; }
-  :root:not([data-theme="light"]) #theme-toggle::before { left:calc(100% - 1.7rem); }
-  :root:not([data-theme="light"]) #theme-toggle::after  { left:calc(100% - 1.7rem); content:"🌙"; }
-}
-
-/* Sur mobile/tablette portrait, le bouton fixé (position:fixed) à la fenêtre
-   chevauchait tout contenu atteignant le coin haut-droit (titre, fil d'Ariane, liens
-   de spécifications, listing) et interceptait leurs clics. On sort le coin haut-droit
-   du fixed et de l'absolute : il revient dans le flux, en tête de <body>, en
-   float:right — le fil d'Ariane et le contenu s'enroulent donc à sa gauche (au lieu de
-   couler dessous), sans vide au-dessus. Étant dans le flux, il défile avec la page
-   (comportement mobile voulu, pas d'élément flottant qui gênerait plus bas). Le bouton
-   y redevient un élément du groupe, à droite de l'icône. position:relative (et non le
-   fixed neutralisé) pour que la poignée/icône (::before/::after en absolute) restent
-   calées sur le bouton.
-   footer { clear:both } : sur une page courte, le bas du float peut dépasser le contenu ;
-   sans clear, le filet du pied de page s'enroulerait autour du bouton au lieu de partir
-   pleine largeur. */
-@media (max-width:768px) {
-  .top-actions { position:static; float:right; height:auto; padding-right:0;
-                 margin:0 0 .3rem .6rem; }
-  #theme-toggle { position:relative; top:0; right:0; }
-  footer { clear:both; }
-}
-
-@media (max-width:600px) {
-  .scroll { overflow-x:auto; }
-  h1 { font-size:1.4rem; }
-}
-
-/* Listing en « cartes empilées » sur mobile/tablette portrait. Sous ce seuil, le
-   tableau à 4 colonnes est illisible : le nom se compresse et le hash MD5 (32 car.,
-   non cassable) pousse la page en largeur. On délinéarise donc chaque <tr> en bloc
-   vertical — nom en pleine largeur, méta condensée en dessous, MD5 masqué — sans
-   toucher au HTML sémantique (table conservée). Au-dessus de 768px : rendu tableau
-   d'origine, strictement inchangé. Les td portent un data-label (posé côté HTML par
-   listing_table) dont le CSS ci-dessous se sert pour réétiqueter les cellules ; cet
-   attribut est invisible tant que ces règles ne s'appliquent pas (donc nul sur desktop). */
-@media (max-width:768px) {
-  /* Le conteneur .scroll ne sert plus (pas de débordement en mode carte). */
-  .scroll { overflow-x:visible; }
-  table.listing, .listing tbody, .listing tr, .listing td { display:block; width:100%; }
-  /* En-tête de colonnes sans objet en mode carte : retiré du flux mais gardé pour
-     les lecteurs d'écran (position hors écran plutôt que display:none). */
-  .listing thead { position:absolute; width:1px; height:1px; overflow:hidden;
-                   clip:rect(0 0 0 0); white-space:nowrap; }
-  .listing tr { padding:.7rem .1rem; }
-  .listing tbody tr:hover { background:transparent; }
-  /* Ligne 1 — le NOM, pleine largeur, priorité de lecture. La règle générale
-     .listing td (border-bottom, padding) est neutralisée cellule par cellule. */
-  .listing td { border:0; padding:0; }
-  .listing td:first-child { padding-bottom:.3rem; font-size:1rem; }
-  /* Cible tactile confortable sur le lien du nom. */
-  .listing td:first-child a { display:inline-block; font-weight:500;
-                              min-height:1.6rem; padding:.15rem 0; }
-  /* Lignes méta — date puis taille (ordre DOM), en petit et muted, sur une même ligne.
-     Réétiquetées via data-label ; alignées à gauche, contrairement au tableau. Une
-     cellule vide (taille absente d'un dossier) est retirée pour ne pas afficher un
-     libellé « Taille : » orphelin. */
-  .listing td[data-label] {
-    display:inline; font-size:.85rem; color:var(--muted);
-    text-align:left; white-space:normal;
-  }
-  .listing td[data-label]:empty { display:none; }
-  .listing td[data-label]::before { content:attr(data-label) " : "; }
-  /* Séparateur « · » posé AVANT la taille pour la détacher de la date qui la précède.
-     :not(:empty) → pas de séparateur en tête si la taille manque (dossier). */
-  .listing td.num:not(:empty)::before {
-    content:" · " attr(data-label) " : "; color:var(--muted);
-  }
-  /* MD5 — coupable n°1 du débordement (hash de 32 car. non cassable). Rarement
-     consulté depuis un mobile ; on le masque simplement sous ce seuil. Le hash reste
-     présent dans le HTML (accessible sur écran large / au partage), juste non affiché. */
-  .listing td.md5 { display:none; }
-}
-"""
-
-# Dans <head> : applique le thème mémorisé avant l'affichage, pour éviter un flash.
-# Sans choix mémorisé, le CSS suit la préférence du système.
-_THEME_INIT = ("<script>try{var t=localStorage.getItem('theme');"
-               "if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>")
-
-# Bouton qui bascule entre thème clair et sombre, et mémorise le choix.
-_THEME_TOGGLE = (
-    '<button id="theme-toggle" type="button" aria-label="Basculer le thème clair/sombre"'
-    ' title="Basculer le thème clair/sombre"></button>'
-    "<script>(function(){var b=document.getElementById('theme-toggle');"
-    "b.addEventListener('click',function(){"
-    "var r=document.documentElement,cur=r.dataset.theme||"
-    "(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'),"
-    "next=cur==='dark'?'light':'dark';"
-    "r.dataset.theme=next;try{localStorage.setItem('theme',next);}catch(e){}});})();</script>")
-
-# Ajoute un bouton « Copier » à chaque bloc de code. Définit aussi
-# window.__gpfCopy(txt, onDone), la copie presse-papiers partagée avec l'encart
-# cloud-native (_CLOUD_COPY_JS) ; présent sur chaque page, il existe toujours au clic.
-_CODE_COPY_JS = (
-    "<script>(function(){"
-    "window.__gpfCopy=function(txt,onDone){"
-    "if(navigator.clipboard&&navigator.clipboard.writeText){"
-    "navigator.clipboard.writeText(txt).then(onDone,function(){});}"
-    "else{var t=document.createElement('textarea');t.value=txt;"
-    "t.style.position='fixed';t.style.opacity='0';document.body.appendChild(t);"
-    "t.focus();t.select();try{document.execCommand('copy');onDone();}catch(e){}"
-    "document.body.removeChild(t);}};"
-    "function enhance(){document.querySelectorAll('pre>code').forEach(function(code){"
-    "var pre=code.parentNode;"
-    "if(pre.parentNode&&pre.parentNode.classList.contains('code-wrap'))return;"
-    "var wrap=document.createElement('div');wrap.className='code-wrap';"
-    "pre.parentNode.insertBefore(wrap,pre);wrap.appendChild(pre);"
-    "var btn=document.createElement('button');btn.type='button';"
-    "btn.className='code-copy';btn.title='Copier';"
-    "btn.setAttribute('aria-label','Copier le code');"
-    "btn.addEventListener('click',function(){window.__gpfCopy(code.textContent,"
-    "function(){btn.classList.add('copied');"
-    "setTimeout(function(){btn.classList.remove('copied');},1200);});});"
-    "wrap.appendChild(btn);});}"
-    "if(document.readyState!=='loading')enhance();"
-    "else document.addEventListener('DOMContentLoaded',enhance);"
-    "})();</script>")
+_THEME_INIT = _script("theme-init.js")          # dans <head>, avant l'affichage
+_THEME_TOGGLE = ('<button id="theme-toggle" type="button"'
+                 ' aria-label="Basculer le thème clair/sombre"'
+                 ' title="Basculer le thème clair/sombre"></button>'
+                 + _script("theme-toggle.js"))
+_CODE_COPY_JS = _script("code-copy.js")
 
 _PAGE = Template("""<!DOCTYPE html>
 <html lang="fr">
@@ -628,18 +130,7 @@ def render_repo_link(repo_url: str) -> str:
             f' title="Code source sur GitHub">{_GITHUB_ICON}</a>')
 
 
-# Bouton de refus du comptage dans le pied de page. GoatCounter n'envoie rien quand
-# la clé locale « skipgc » vaut « t » ; le bouton pose ou retire cette clé. Sans
-# stockage local, pas de bouton : le refus ne pourrait pas être retenu.
-_GOATCOUNTER_OPTOUT_JS = (
-    "<script>(function(){var f=document.querySelector('footer'),k='skipgc';"
-    "try{localStorage.getItem(k);}catch(e){return;}"
-    "var b=document.createElement('button');b.type='button';b.className='gc-optout';"
-    "function maj(){b.textContent=localStorage.getItem(k)==='t'"
-    "?'Réactiver le comptage':'Ne plus compter mes visites';}"
-    "b.addEventListener('click',function(){try{if(localStorage.getItem(k)==='t')"
-    "localStorage.removeItem(k);else localStorage.setItem(k,'t');}catch(e){}maj();});"
-    "maj();f.append(' ',b);})();</script>")
+_GOATCOUNTER_OPTOUT_JS = _script("goatcounter-optout.js")
 
 
 def render_goatcounter(host: str) -> str:
@@ -678,8 +169,7 @@ def write_stylesheet(out_dir: str) -> None:
     """Écrit style.css à la racine du site : un fichier unique que le navigateur met
     en cache, plutôt qu'un CSS répété dans des milliers de pages."""
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, STYLESHEET), "w", encoding="utf-8") as f:
-        f.write(CSS)
+    shutil.copyfile(os.path.join(_STATIC_DIR, STYLESHEET), os.path.join(out_dir, STYLESHEET))
 
 
 # Les moteurs de recherche restent autorisés, pour lire le « noindex » de chaque page
@@ -861,15 +351,7 @@ def product_header(product) -> str:
     return "".join(out)
 
 
-# Boutons « Copier » de l'encart : un seul écouteur pour tous, via window.__gpfCopy.
-# Le clic copie l'URL au lieu de suivre le lien, qui sert à l'afficher au survol.
-_CLOUD_COPY_JS = (
-    "<script>document.addEventListener('click',function(e){"
-    "var b=e.target.closest('.cloud-copy');if(!b)return;e.preventDefault();"
-    "window.__gpfCopy(b.getAttribute('href'),function(){"
-    "var o=b.textContent;b.textContent='Copié';b.classList.add('cloud-copied');"
-    "setTimeout(function(){b.textContent=o;b.classList.remove('cloud-copied');},1200);});"
-    "});</script>")
+_CLOUD_COPY_JS = _script("cloud-copy.js")
 
 
 # Le CSS des onglets (.cloud-tab-radio:nth-of-type) n'en prévoit que ce nombre.
