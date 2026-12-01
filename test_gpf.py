@@ -3,11 +3,13 @@
     python -m unittest
 """
 
+import re
 import unittest
 
-from build import (_cards, _patch_cloud, _splice_cloud, _write_privacy_page,
+from build import (_patch_cloud, _splice_cloud, _write_privacy_page,
                    _CLOUD_START, _CLOUD_END, PRIVACY_SLUG)
 from gpf import atom, cloud, render
+from gpf.api import Listing
 from gpf.markdown import split_sections, to_html
 from gpf.catalogue import (CatalogueError, Product, load_catalogue,
                            strip_json_comments)
@@ -15,20 +17,21 @@ from gpf.crawl import (Ctx, FailFast, _fetch_dirs, _group_bytes, _group_formats,
                        _is_single_unit, _row_sort_key)
 from gpf.rules import (GROUP_LEVELS, canonicalize_zones, surviving_levels,
                        zone_label, zone_sort_key)
-from gpf.model import (fmt_date, fmt_datetime, human_size, is_md5, is_md5_file,
+from gpf.model import (Entry, fmt_date, fmt_datetime, human_size, is_md5, is_md5_file,
                        last_segment, resource_id, slug)
 
 
 class _FakeClient:
-    """Client factice pour les tests SANS réseau : all_entries(href) renvoie une réponse
-    pré-enregistrée (le 4-uplet de gpf.api.Client.all_entries : total, updated, entries,
-    complete) ou None si l'href est inconnu (feuille inaccessible)."""
+    """Client factice pour les tests sans réseau : all_entries(href) renvoie le Listing
+    construit depuis le 4-uplet (total, updated, entries, complete) pré-enregistré, ou
+    None si l'href est inconnu (feuille inaccessible)."""
 
     def __init__(self, feeds: dict):
         self.feeds = feeds
 
     def all_entries(self, href, parallel=True):
-        return self.feeds.get(href)
+        got = self.feeds.get(href)
+        return Listing(*got) if got is not None else None
 
 
 # Réglages exigés par load_catalogue (titre du site, URL des services), ajoutés aux
@@ -100,10 +103,10 @@ class TestModel(unittest.TestCase):
     def test_last_segment_and_resource_id(self):
         self.assertEqual(last_segment("https://x/telechargement/resource/BDTOPO"), "BDTOPO")
         self.assertEqual(last_segment("https://x/a/b/"), "b")
-        self.assertEqual(resource_id({"id": "https://x/resource/RGEALTI"}), "RGEALTI")
+        self.assertEqual(resource_id(Entry(id="https://x/resource/RGEALTI")), "RGEALTI")
         # repli sur href puis titre
-        self.assertEqual(resource_id({"id": "", "href": "https://x/A"}), "A")
-        self.assertEqual(resource_id({"id": "", "href": "", "title": "T"}), "T")
+        self.assertEqual(resource_id(Entry(href="https://x/A")), "A")
+        self.assertEqual(resource_id(Entry(title="T")), "T")
 
     def test_is_md5(self):
         self.assertTrue(is_md5("d41d8cd98f00b204e9800998ecf8427e"))
@@ -149,15 +152,15 @@ class TestAtom(unittest.TestCase):
         self.assertEqual(len(entries), 2)
 
         d, f = entries
-        self.assertTrue(d["is_dir"])
-        self.assertEqual(d["zone"], "FXX")
-        self.assertEqual(d["fmt"], "GPKG")
-        self.assertEqual(d["editionDate"], "2025-07-15")
-        self.assertIsNone(d["md5"])
+        self.assertTrue(d.is_dir)
+        self.assertEqual(d.zone, "FXX")
+        self.assertEqual(d.fmt, "GPKG")
+        self.assertEqual(d.edition, "2025-07-15")
+        self.assertIsNone(d.md5)
 
-        self.assertFalse(f["is_dir"])
-        self.assertEqual(f["length"], 12345)
-        self.assertEqual(f["md5"], "d41d8cd98f00b204e9800998ecf8427e")
+        self.assertFalse(f.is_dir)
+        self.assertEqual(f.length, 12345)
+        self.assertEqual(f.md5, "d41d8cd98f00b204e9800998ecf8427e")
 
     def test_parse_feed_fmt_all_lists_every_format(self):
         # entrée « produit » du capabilities : plusieurs <gpf_dl:format>. fmt = le
@@ -171,13 +174,13 @@ class TestAtom(unittest.TestCase):
             <gpf_dl:format term="FlatGeoBuf" label="FlatGeoBuf"/>
           </entry></feed>"""
         _, _, _, entries = atom.parse_feed(feed)
-        self.assertEqual(entries[0]["fmt"], "GPKG")                 # premier
-        self.assertEqual(entries[0]["fmt_all"], ["GPKG", "SHP", "FlatGeoBuf"])
+        self.assertEqual(entries[0].fmt, "GPKG")                    # premier
+        self.assertEqual(entries[0].fmt_all, ("GPKG", "SHP", "FlatGeoBuf"))
         # entrée sans format (fichier) → fmt_all vide, pas d'erreur.
         nofmt = b"""<feed xmlns="http://www.w3.org/2005/Atom">
           <entry><title>f</title><link rel="alternate" href="https://x/a.7z"/></entry></feed>"""
         _, _, _, e2 = atom.parse_feed(nofmt)
-        self.assertEqual(e2[0]["fmt_all"], [])
+        self.assertEqual(e2[0].fmt_all, ())
 
     def test_malformed_counts_dont_crash(self):
         # pagecount/totalentries non numériques → valeurs de repli, pas de ValueError
@@ -194,12 +197,12 @@ class TestAtom(unittest.TestCase):
             <link rel="section" href="https://x/data.7z.001"/>
           </entry></feed>"""
         _, _, _, entries = atom.parse_feed(feed)
-        self.assertEqual(entries[0]["href"], "https://x/data.7z.001")
+        self.assertEqual(entries[0].href, "https://x/data.7z.001")
 
 
 class TestCrawlHelpers(unittest.TestCase):
     def _f(self, name):
-        return ({"title": name, "href": "https://x/" + name}, "")
+        return (Entry(title=name, href="https://x/" + name), "")
 
     def test_single_unit(self):
         self.assertTrue(_is_single_unit([self._f("a.7z")]))
@@ -213,84 +216,82 @@ class TestCrawlHelpers(unittest.TestCase):
         # Un lot de volumes .7z.NNN arrivant en désordre du flux doit se trier en
         # 001..006 : c'est l'invariant appliqué à l'aplatissement d'une sous-ressource
         # mono-unité (crawl._build_grouped) comme au listing ordinaire (_write_dir).
-        rows = [{"name": f"x.7z.{n:03d}", "is_dir": False}
-                for n in (6, 2, 1, 4, 5, 3)]
+        rows = [render.ListingRow(f"x.7z.{n:03d}", "") for n in (6, 2, 1, 4, 5, 3)]
         rows.sort(key=_row_sort_key)   # la vraie fonction de production, pas une copie
-        self.assertEqual([r["name"] for r in rows],
+        self.assertEqual([r.name for r in rows],
                          [f"x.7z.{n:03d}" for n in (1, 2, 3, 4, 5, 6)])
 
     @staticmethod
     def _sr_file(name, length):
-        return {"href": "https://x/" + name, "title": name,
-                "is_dir": False, "length": length}
+        return Entry(href="https://x/" + name, title=name, length=length)
 
     def test_group_formats_distinct_sorted(self):
         # libellés bruts de l'API en entrée ; _group_formats applique format_label,
         # dédoublonne par code et trie (insensible à la casse).
-        entries = [{"fmt": "SHP", "fmt_label": "SHP (Shapefile)"},
-                   {"fmt": "GPKG", "fmt_label": "GPKG (GeoPackage)"},
-                   {"fmt": "SHP", "fmt_label": "SHP (Shapefile)"},   # doublon dédupliqué
-                   {"fmt": "", "fmt_label": ""}]                     # sans format : ignoré
+        entries = [Entry(fmt="SHP", fmt_label="SHP (Shapefile)"),
+                   Entry(fmt="GPKG", fmt_label="GPKG (GeoPackage)"),
+                   Entry(fmt="SHP", fmt_label="SHP (Shapefile)"),   # doublon dédupliqué
+                   Entry()]                                          # sans format : ignoré
         self.assertEqual(_group_formats(entries), ["GeoPackage", "Shapefile"])
 
     def test_group_formats_dedup_on_display_label(self):
         # TIF et TIFF sont des codes distincts fondus sous « GeoTIFF » : la colonne
         # ne doit l'afficher qu'une fois (déduplication sur le libellé, pas le code).
-        entries = [{"fmt": "TIF", "fmt_label": "TIF"},
-                   {"fmt": "TIFF", "fmt_label": "TIFF (Tagged Image File Format)"}]
+        entries = [Entry(fmt="TIF", fmt_label="TIF"),
+                   Entry(fmt="TIFF", fmt_label="TIFF (Tagged Image File Format)")]
         self.assertEqual(_group_formats(entries), ["GeoTIFF"])
 
     def test_group_bytes_sums_excluding_md5_and_dirs(self):
         # deux sous-ressources dont les listings sont déjà en cache (après _fetch_dirs).
         dir_listings = {
-            "https://x/a": (0, "", [self._sr_file("a.gpkg", 1000),
-                                    self._sr_file("a.gpkg.md5", 32),      # exclu
-                                    {"href": "https://x/sub", "title": "sub",
-                                     "is_dir": True, "length": None}], True),  # exclu
-            "https://x/b": (0, "", [self._sr_file("b.gpkg", 2000)], True),
+            "https://x/a": Listing(0, "", [self._sr_file("a.gpkg", 1000),
+                                           self._sr_file("a.gpkg.md5", 32),      # exclu
+                                           Entry(href="https://x/sub", title="sub",
+                                                 is_dir=True)], True),           # exclu
+            "https://x/b": Listing(0, "", [self._sr_file("b.gpkg", 2000)], True),
         }
-        entries = [{"href": "https://x/a"}, {"href": "https://x/b"}]
+        entries = [Entry(href="https://x/a"), Entry(href="https://x/b")]
         self.assertEqual(_group_bytes(entries, dir_listings), 3000)
 
     def test_group_bytes_none_when_unknown(self):
         # sous-ressource absente du cache (non pré-chargée) → aucune taille → None.
-        self.assertIsNone(_group_bytes([{"href": "https://x/missing"}], {}))
+        self.assertIsNone(_group_bytes([Entry(href="https://x/missing")], {}))
         # présente mais toutes les `length` absentes du feed → None (cellule vide).
-        dl = {"https://x/a": (0, "", [self._sr_file("a.tif", None)], True)}
-        self.assertIsNone(_group_bytes([{"href": "https://x/a"}], dl))
+        dl = {"https://x/a": Listing(0, "", [self._sr_file("a.tif", None)], True)}
+        self.assertIsNone(_group_bytes([Entry(href="https://x/a")], dl))
 
     def test_format_label_curated_and_fallback(self):
         from gpf.rules import format_label
         # codes curés → formulation choisie (le libellé API redondant est ignoré) ;
         # chaque format est tranché à la main, aucune règle dérivable.
-        self.assertEqual(format_label({"fmt": "GPKG", "fmt_label": "GPKG (GeoPackage)"}),
+        self.assertEqual(format_label(Entry(fmt="GPKG", fmt_label="GPKG (GeoPackage)")),
                          "GeoPackage")                          # garde le nom
-        self.assertEqual(format_label({"fmt": "SHP", "fmt_label": "SHP (Shapefile)"}),
+        self.assertEqual(format_label(Entry(fmt="SHP", fmt_label="SHP (Shapefile)")),
                          "Shapefile")                           # garde le nom
         self.assertEqual(
-            format_label({"fmt": "SQL", "fmt_label": "SQL (Structured Query Language)"}),
+            format_label(Entry(fmt="SQL", fmt_label="SQL (Structured Query Language)")),
             "SQL")                                              # garde le sigle
         # raster : TIF et TIFF (codes distincts) fondus sous « GeoTIFF ».
-        self.assertEqual(format_label({"fmt": "TIF", "fmt_label": "TIF"}), "GeoTIFF")
+        self.assertEqual(format_label(Entry(fmt="TIF", fmt_label="TIF")), "GeoTIFF")
         self.assertEqual(
-            format_label({"fmt": "TIFF", "fmt_label": "TIFF (Tagged Image File Format)"}),
+            format_label(Entry(fmt="TIFF", fmt_label="TIFF (Tagged Image File Format)")),
             "GeoTIFF")
         # JP2 : le suffixe E080/E100 est conservé (dit ce qu'on télécharge) ; jp2 nu
         # → « JPEG 2000 » générique.
         self.assertEqual(
-            format_label({"fmt": "JP2-E100", "fmt_label": "JP2-E100 (JPEG2000 …)"}),
+            format_label(Entry(fmt="JP2-E100", fmt_label="JP2-E100 (JPEG2000 …)")),
             "JPEG 2000 (E100)")
-        self.assertEqual(format_label({"fmt": "JP2-E080", "fmt_label": "JP2-E080"}),
+        self.assertEqual(format_label(Entry(fmt="JP2-E080", fmt_label="JP2-E080")),
                          "JPEG 2000 (E080)")
-        self.assertEqual(format_label({"fmt": "jp2", "fmt_label": "jp2"}), "JPEG 2000")
+        self.assertEqual(format_label(Entry(fmt="jp2", fmt_label="jp2")), "JPEG 2000")
         # alias fondu sous le libellé canonique.
-        self.assertEqual(format_label({"fmt": "FGB", "fmt_label": "FlatGeoBuf"}),
+        self.assertEqual(format_label(Entry(fmt="FGB", fmt_label="FlatGeoBuf")),
                          "FlatGeoBuf")
         # code non curé → libellé API tel quel (repli).
-        self.assertEqual(format_label({"fmt": "FOO", "fmt_label": "FOO (Bar)"}),
+        self.assertEqual(format_label(Entry(fmt="FOO", fmt_label="FOO (Bar)")),
                          "FOO (Bar)")
         # ni mapping ni libellé API → le code seul.
-        self.assertEqual(format_label({"fmt": "XYZ", "fmt_label": ""}), "XYZ")
+        self.assertEqual(format_label(Entry(fmt="XYZ", fmt_label="")), "XYZ")
 
     def test_uncurated_formats(self):
         from gpf.rules import uncurated_formats
@@ -303,11 +304,11 @@ class TestCrawlHelpers(unittest.TestCase):
     def test_format_level_key_uppercases_url_keeps_label(self):
         fmt_level = next(lv for lv in GROUP_LEVELS if lv.name == "format")
         # code mixte : URL (term/slug) en majuscules, affichage en casse humaine.
-        term, label = fmt_level.key({"fmt": "FlatGeoBuf", "fmt_label": "FlatGeoBuf"})
+        term, label = fmt_level.key(Entry(fmt="FlatGeoBuf", fmt_label="FlatGeoBuf"))
         self.assertEqual(term, "FLATGEOBUF")
         self.assertEqual(label, "FlatGeoBuf")
         # code déjà en majuscules : URL inchangée, libellé curé.
-        self.assertEqual(fmt_level.key({"fmt": "GPKG", "fmt_label": "GPKG (GeoPackage)"}),
+        self.assertEqual(fmt_level.key(Entry(fmt="GPKG", fmt_label="GPKG (GeoPackage)")),
                          ("GPKG", "GeoPackage"))
 
     def test_group_levels_shape(self):
@@ -321,8 +322,8 @@ class TestCrawlHelpers(unittest.TestCase):
 
     @staticmethod
     def _entry(zone, date, fmt, title=""):
-        return {"zone": zone, "zone_label": zone, "editionDate": date,
-                "fmt": fmt, "fmt_label": fmt, "title": title}
+        return Entry(zone=zone, zone_label=zone, edition=date,
+                     fmt=fmt, fmt_label=fmt, title=title)
 
     def _surviving(self, entries):
         return [lv.name for lv in surviving_levels(entries, GROUP_LEVELS)]
@@ -363,18 +364,18 @@ class TestCrawlHelpers(unittest.TestCase):
 
     def test_radiometry_extraction(self):
         from gpf.rules import radiometry
-        self.assertEqual(radiometry({"title": "BDORTHO_1-0_RVB-0M20_JP2-E080_x"}),
+        self.assertEqual(radiometry(Entry(title="BDORTHO_1-0_RVB-0M20_JP2-E080_x")),
                          ("RVB", "RVB"))
-        self.assertEqual(radiometry({"title": "BDORTHO_1-0_IRC-0M50_JP2-E080_x"}),
+        self.assertEqual(radiometry(Entry(title="BDORTHO_1-0_IRC-0M50_JP2-E080_x")),
                          ("IRC", "IRC"))
-        self.assertEqual(radiometry({"title": "BDORTHO_2-0_GRAPHE-MOSAIQUAGE__x"}),
+        self.assertEqual(radiometry(Entry(title="BDORTHO_2-0_GRAPHE-MOSAIQUAGE__x")),
                          ("GRAPHE", "Graphe de mosaïquage"))
         # produit non-imagerie → radiométrie vide (niveau replié)
-        self.assertEqual(radiometry({"title": "BDTOPO_3-5_TOUSTHEMES_GPKG_x"}), ("", ""))
+        self.assertEqual(radiometry(Entry(title="BDTOPO_3-5_TOUSTHEMES_GPKG_x")), ("", ""))
 
     @staticmethod
     def _zone(zone, label, date):
-        return {"zone": zone, "zone_label": label, "editionDate": date, "fmt": "X"}
+        return Entry(zone=zone, zone_label=label, edition=date, fmt="X")
 
     def test_drom_merge_no_conflict(self):
         # D971 (2024) + GLP (2025) : dates disjointes → D971 réétiqueté en GLP,
@@ -383,10 +384,10 @@ class TestCrawlHelpers(unittest.TestCase):
                    self._zone("GLP", "GLP Guadeloupe", "2025-01-01")]
         out, conflicts = canonicalize_zones(entries)
         self.assertEqual(conflicts, [])
-        self.assertEqual([e["zone"] for e in out], ["GLP", "GLP"])
-        self.assertTrue(all(e["zone_label"] == "GLP Guadeloupe" for e in out))
+        self.assertEqual([e.zone for e in out], ["GLP", "GLP"])
+        self.assertTrue(all(e.zone_label == "GLP Guadeloupe" for e in out))
         # entries d'origine non mutées (fonction pure)
-        self.assertEqual(entries[0]["zone"], "D971")
+        self.assertEqual(entries[0].zone, "D971")
 
     def test_drom_conflict_kept_separate(self):
         # D972 et MTQ partagent la date 2025-01-01 → conflit : pas de fusion.
@@ -394,7 +395,7 @@ class TestCrawlHelpers(unittest.TestCase):
                    self._zone("MTQ", "MTQ Martinique", "2025-01-01")]
         out, conflicts = canonicalize_zones(entries)
         self.assertEqual(conflicts, ["D972"])
-        self.assertEqual(sorted(e["zone"] for e in out), ["D972", "MTQ"])
+        self.assertEqual(sorted(e.zone for e in out), ["D972", "MTQ"])
 
     def test_drom_no_merge_when_alone(self):
         # D973 seul (pas de GUF ni autre code guyanais dans le lot) : AUCUN doublon
@@ -402,8 +403,8 @@ class TestCrawlHelpers(unittest.TestCase):
         out, conflicts = canonicalize_zones(
             [self._zone("D973", "D973 Guyane", "2024-04-15")])
         self.assertEqual(conflicts, [])
-        self.assertEqual(out[0]["zone"], "D973")
-        self.assertEqual(out[0]["zone_label"], "D973 Guyane")
+        self.assertEqual(out[0].zone, "D973")
+        self.assertEqual(out[0].zone_label, "D973 Guyane")
 
     def test_drom_department_only_batch_untouched(self):
         # lot BD ORTHO : que des codes département (aucun ISO) → aucune fusion,
@@ -412,7 +413,7 @@ class TestCrawlHelpers(unittest.TestCase):
         out, conflicts = canonicalize_zones(
             [self._zone(z, f"{z} X", "2020-01-01") for z in codes])
         self.assertEqual(conflicts, [])
-        self.assertEqual(sorted(e["zone"] for e in out), codes)
+        self.assertEqual(sorted(e.zone for e in out), codes)
 
     def test_drom_sba_merges_when_blm_present(self):
         # ancien code IGN SBA fusionne dans BLM si un autre code du territoire (D977)
@@ -421,14 +422,14 @@ class TestCrawlHelpers(unittest.TestCase):
                    self._zone("D977", "D977 Saint-Barthélemy", "2024-01-01")]
         out, conflicts = canonicalize_zones(entries)
         self.assertEqual(conflicts, [])
-        self.assertEqual(sorted(e["zone"] for e in out), ["BLM", "BLM"])
+        self.assertEqual(sorted(e.zone for e in out), ["BLM", "BLM"])
 
     def test_non_drom_zone_untouched(self):
         # FXX n'est pas un DROM à double code → inchangé.
         out, conflicts = canonicalize_zones(
             [self._zone("FXX", "FXX France métropolitaine", "2025-01-01")])
         self.assertEqual(conflicts, [])
-        self.assertEqual(out[0]["zone"], "FXX")
+        self.assertEqual(out[0].zone, "FXX")
 
     @staticmethod
     def _sorted(codes):
@@ -520,15 +521,15 @@ class TestCrawlHelpers(unittest.TestCase):
 
     def test_zone_label_fallback(self):
         # code sans nom dans l'API (label vide ou == code) → repli « CODE Nom »
-        self.assertEqual(zone_label({"zone": "D986", "zone_label": "D986"}),
+        self.assertEqual(zone_label(Entry(zone="D986", zone_label="D986")),
                          "D986 Wallis-et-Futuna")
-        self.assertEqual(zone_label({"zone": "D986", "zone_label": ""}),
+        self.assertEqual(zone_label(Entry(zone="D986", zone_label="")),
                          "D986 Wallis-et-Futuna")
         # label fourni par l'API → conservé tel quel (jamais écrasé)
-        self.assertEqual(zone_label({"zone": "D054", "zone_label": "D054 Meurthe-et-Moselle"}),
+        self.assertEqual(zone_label(Entry(zone="D054", zone_label="D054 Meurthe-et-Moselle")),
                          "D054 Meurthe-et-Moselle")
         # code non nommé et absent de la table → code seul (pas de faux nom)
-        self.assertEqual(zone_label({"zone": "D999", "zone_label": "D999"}), "D999")
+        self.assertEqual(zone_label(Entry(zone="D999", zone_label="D999")), "D999")
 
 
 class TestCatalogue(unittest.TestCase):
@@ -703,52 +704,39 @@ class TestProducers(unittest.TestCase):
 
 
 class TestCardOrder(unittest.TestCase):
-    def _entries(self, spec):
+    @staticmethod
+    def _hrefs(spec, prefix=""):
         # spec : liste de (id, order) dans l'ordre du catalogue
-        return [{"id": i, "title": i, "summary": "", "order": o} for i, o in spec]
+        html = render._card_grid([render.Card(id=i, title=i, order=o) for i, o in spec],
+                                 prefix=prefix)
+        return re.findall(r'class="card" href="([^"]*)"', html)
 
     def test_catalogue_order_preserved_when_order_equal(self):
         # à order égal (défaut), l'ordre du fichier est conservé, PAS l'alphabétique
-        cards = _cards(self._entries([("Zeta", 100), ("Alpha", 100)]), "")
-        self.assertEqual([c["href"] for c in cards], ["Zeta/", "Alpha/"])
+        self.assertEqual(self._hrefs([("Zeta", 100), ("Alpha", 100)]), ["Zeta/", "Alpha/"])
 
     def test_order_field_controls_sort(self):
-        cards = _cards(self._entries([("a", 30), ("b", 10), ("c", 20)]), "")
-        self.assertEqual([c["href"] for c in cards], ["b/", "c/", "a/"])
+        self.assertEqual(self._hrefs([("a", 30), ("b", 10), ("c", 20)]), ["b/", "c/", "a/"])
 
     def test_prefix_applied(self):
-        cards = _cards(self._entries([("X", 100)]), "topo/")
-        self.assertEqual(cards[0]["href"], "topo/X/")
+        self.assertEqual(self._hrefs([("X", 100)], prefix="topo/"), ["topo/X/"])
 
-    def test_no_producer(self):
-        # entrée sans producteur → liste vide sur la carte
-        cards = _cards(self._entries([("X", 100)]), "")
-        self.assertEqual(cards[0]["producers"], [])
-
-    def test_producer_logo_path_relative_to_depth(self):
-        entries = [{"id": "X", "title": "X", "summary": "", "order": 100,
-                    "producers": [{"name": "IGN", "logo": "logos/ign.svg"}]}]
-        # accueil (depth 0) : chemin depuis la racine du site
-        self.assertEqual(_cards(entries, "topo/", depth=0)[0]["producers"],
-                         [{"name": "IGN", "logo": "assets/logos/ign.svg"}])
-        # page de thème (depth 1) : remonte d'un cran
-        self.assertEqual(_cards(entries, "", depth=1)[0]["producers"],
-                         [{"name": "IGN", "logo": "../assets/logos/ign.svg"}])
-
-    def test_producer_name_only_no_logo_path(self):
-        entries = [{"id": "X", "title": "X", "summary": "", "order": 100,
-                    "producers": [{"name": "INSEE", "logo": ""}]}]
-        self.assertEqual(_cards(entries, "", depth=1)[0]["producers"],
-                         [{"name": "INSEE", "logo": ""}])
+    def test_producer_logo_path_relative_to_page(self):
+        card = render.Card(id="X", title="X",
+                           producers=[{"name": "IGN", "logo": "logos/ign.svg"}])
+        # accueil : chemin depuis la racine du site
+        self.assertIn('src="assets/logos/ign.svg"', render._card_grid([card]))
+        # page de thème : remonte d'un cran
+        self.assertIn('src="../assets/logos/ign.svg"', render.theme_body("T", [card]))
 
     def test_coedition_logos_both_path_prefixed(self):
         # coédition : les deux logos sont préfixés du chemin relatif, ordre gardé
-        entries = [{"id": "X", "title": "X", "summary": "", "order": 100,
-                    "producers": [{"name": "IGN", "logo": "logos/ign.svg"},
-                                  {"name": "INSEE", "logo": "logos/insee.svg"}]}]
-        self.assertEqual(_cards(entries, "", depth=1)[0]["producers"],
-                         [{"name": "IGN", "logo": "../assets/logos/ign.svg"},
-                          {"name": "INSEE", "logo": "../assets/logos/insee.svg"}])
+        card = render.Card(id="X", title="X",
+                           producers=[{"name": "IGN", "logo": "logos/ign.svg"},
+                                      {"name": "INSEE", "logo": "logos/insee.svg"}])
+        html = render.theme_body("T", [card])
+        self.assertLess(html.index('src="../assets/logos/ign.svg"'),
+                        html.index('src="../assets/logos/insee.svg"'))
 
 
 class TestRender(unittest.TestCase):
@@ -764,9 +752,9 @@ class TestRender(unittest.TestCase):
 
     def test_listing_table_dir_vs_file(self):
         rows = [
-            {"name": "FXX", "href": "FXX/", "is_dir": True, "date": "", "size": None, "md5": None},
-            {"name": "a.7z", "href": "https://x/a.7z", "is_dir": False,
-             "date": "2025-07-15", "size": 2048, "md5": "d41d8cd98f00b204e9800998ecf8427e"},
+            render.ListingRow("FXX", "FXX/", is_dir=True),
+            render.ListingRow("a.7z", "https://x/a.7z", date="2025-07-15", size=2048,
+                              md5="d41d8cd98f00b204e9800998ecf8427e"),
         ]
         html = render.listing_table(rows)
         self.assertIn('class="dir"', html)
@@ -775,9 +763,8 @@ class TestRender(unittest.TestCase):
 
     def test_nav_table_formats_and_size(self):
         rows = [
-            {"name": "Métropole", "href": "FXX/",
-             "formats": ["GeoPackage", "SHP"], "size": 2048},
-            {"name": "Martinique", "href": "MTQ/", "formats": ["SHP"], "size": 1024},
+            render.NavRow("Métropole", "FXX/", formats=["GeoPackage", "SHP"], size=2048),
+            render.NavRow("Martinique", "MTQ/", formats=["SHP"], size=1024),
         ]
         html = render.nav_table(rows)
         self.assertIn("<th>Formats disponibles</th>", html)
@@ -792,10 +779,9 @@ class TestRender(unittest.TestCase):
         # Dossier famille/série (ex. cartes anciennes) : date « Modifié le » présente,
         # taille agrégée, mais aucun format déclaré → colonne Formats masquée.
         rows = [
-            {"name": "CASSINI", "href": "CASSINI/", "date": "2024-02-26",
-             "formats": None, "size": 4_509_715_660},
-            {"name": "ETATMAJOR", "href": "ETATMAJOR/", "date": "2024-03-02",
-             "formats": None, "size": 9_341_837_312},
+            render.NavRow("CASSINI", "CASSINI/", date="2024-02-26", size=4_509_715_660),
+            render.NavRow("ETATMAJOR", "ETATMAJOR/", date="2024-03-02",
+                          size=9_341_837_312),
         ]
         html = render.nav_table(rows)
         self.assertIn("<th>Modifié le</th>", html)
@@ -807,8 +793,8 @@ class TestRender(unittest.TestCase):
     def test_nav_table_omits_formats_column_on_format_level(self):
         # page de format : formats=None → pas de colonne « Formats disponibles »
         # (la ligne EST le format), mais la taille agrégée reste affichée.
-        rows = [{"name": "GeoPackage", "href": "GPKG/", "formats": None, "size": 4096},
-                {"name": "SHP", "href": "SHP/", "formats": None, "size": 1024}]
+        rows = [render.NavRow("GeoPackage", "GPKG/", size=4096),
+                render.NavRow("SHP", "SHP/", size=1024)]
         html = render.nav_table(rows)
         self.assertNotIn("Formats disponibles", html)
         self.assertIn("<th>Taille</th>", html)
@@ -847,31 +833,29 @@ class TestRender(unittest.TestCase):
 
     def test_card_grid_producer_logo(self):
         html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "s",
-             "producers": [{"name": "IGN", "logo": "assets/logos/ign.svg"}]}])
+            render.Card(id="X", title="X", summary="s",
+                        producers=[{"name": "IGN", "logo": "logos/ign.svg"}])])
         self.assertIn('<img src="assets/logos/ign.svg"', html)
         self.assertIn('alt="IGN"', html)
         self.assertIn('class="producer"', html)
 
     def test_card_grid_producer_name_only(self):
         html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "",
-             "producers": [{"name": "INSEE", "logo": ""}]}])
+            render.Card(id="X", title="X", producers=[{"name": "INSEE", "logo": ""}])])
         self.assertIn('<span class="producer"><span>INSEE</span></span>', html)
         self.assertNotIn("<img", html)
 
     def test_card_grid_no_producer(self):
-        html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "", "producers": []}])
+        html = render._card_grid([render.Card(id="X", title="X")])
         self.assertNotIn("producer", html)
         self.assertNotIn("<img", html)
 
     def test_card_grid_coedition_two_logos(self):
         # coédition : deux <img> dans un seul badge .producer, ordre gardé
         html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "s",
-             "producers": [{"name": "IGN", "logo": "assets/logos/ign.svg"},
-                           {"name": "INSEE", "logo": "assets/logos/insee.svg"}]}])
+            render.Card(id="X", title="X", summary="s",
+                        producers=[{"name": "IGN", "logo": "logos/ign.svg"},
+                                   {"name": "INSEE", "logo": "logos/insee.svg"}])])
         self.assertEqual(html.count("<img"), 2)
         self.assertLess(html.index("ign.svg"), html.index("insee.svg"))
         self.assertEqual(html.count('class="producer"'), 1)  # un seul conteneur
@@ -879,32 +863,28 @@ class TestRender(unittest.TestCase):
     def test_card_grid_update_line(self):
         # « Mise à jour » affichée (échappée) quand renseignée…
         html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "s", "update": "trimestriel"}])
+            render.Card(id="X", title="X", summary="s", update="trimestriel")])
         self.assertIn('class="update"', html)
         self.assertIn("Mise à jour", html)
         self.assertIn("trimestriel", html)
-        # …et absente quand vide ou non fournie
+        # …et absente quand vide
         self.assertNotIn('class="update"', render._card_grid(
-            [{"href": "X/", "title": "X", "summary": "s", "update": ""}]))
-        self.assertNotIn('class="update"', render._card_grid(
-            [{"href": "X/", "title": "X", "summary": "s"}]))
+            [render.Card(id="X", title="X", summary="s")]))
 
     def test_card_grid_retired(self):
         # produit arrêté : <li class="retired">, carte card--retired, badge « Arrêté »
         html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "s", "retired": True}])
+            render.Card(id="X", title="X", summary="s", retired=True)])
         self.assertIn('<li class="retired">', html)
         self.assertIn('class="card card--retired"', html)
         self.assertIn('class="retired-flag"', html)
         self.assertIn("Arrêté", html)
 
     def test_card_grid_not_retired(self):
-        # produit actif (retired absent ou False) : aucune trace du marquage arrêté
-        for card in ({"href": "X/", "title": "X", "summary": "s"},
-                     {"href": "X/", "title": "X", "summary": "s", "retired": False}):
-            html = render._card_grid([card])
-            self.assertNotIn("retired", html)
-            self.assertIn('class="card"', html)
+        # produit actif : aucune trace du marquage arrêté
+        html = render._card_grid([render.Card(id="X", title="X", summary="s")])
+        self.assertNotIn("retired", html)
+        self.assertIn('class="card"', html)
 
     def test_product_header_retired_banner(self):
         p = Product({"id": "X", "title": "X", "retired": True,
@@ -1163,8 +1143,8 @@ class TestCloud(unittest.TestCase):
 
     @staticmethod
     def _leaf(fmt, date, href):
-        return {"is_dir": True, "fmt": fmt, "fmt_label": fmt, "editionDate": date,
-                "href": href, "zone_label": "France entière"}
+        return Entry(is_dir=True, fmt=fmt, fmt_label=fmt, edition=date,
+                     href=href, zone_label="France entière")
 
     def test_latest_leaf_per_format_picks_latest_and_orders(self):
         entries = [
@@ -1172,23 +1152,24 @@ class TestCloud(unittest.TestCase):
             self._leaf("GeoParquet", "2026-06-15", "https://x/pq-2026"),   # plus récent
             self._leaf("FlatGeoBuf", "2026-06-15", "https://x/fgb"),
             self._leaf("geoflatbuffer/sozip", "2026-06-15", "https://x/sozip"),  # non surfacé
-            {"is_dir": False, "fmt": "GeoParquet", "fmt_label": "GeoParquet",
-             "editionDate": "2027-01-01", "href": "https://x/file"},          # fichier : ignoré
+            Entry(fmt="GeoParquet", fmt_label="GeoParquet",          # fichier : ignoré
+                  edition="2027-01-01", href="https://x/file"),
         ]
         out = cloud.latest_leaf_per_format(entries)
         # GeoParquet avant FlatGeoBuf (ordre CLOUD_FORMAT_LABELS) ; sozip écarté.
         self.assertEqual([lbl for lbl, _ in out], ["GeoParquet", "FlatGeoBuf"])
         # l'édition la plus récente est retenue pour GeoParquet.
-        self.assertEqual(out[0][1]["href"], "https://x/pq-2026")
+        self.assertEqual(out[0][1].href, "https://x/pq-2026")
 
     def test_has_surfaced_format(self):
         # badge conditionné aux formats déclarés au capabilities (fmt_all), même règle
         # que l'encart : GeoParquet / FlatGeoBuf (et leurs alias) oui, le reste non.
-        self.assertTrue(cloud.has_surfaced_format({"fmt_all": ["FlatGeoBuf", "GeoParquet"]}))
-        self.assertTrue(cloud.has_surfaced_format({"fmt_all": ["PARQUET"]}))   # alias
-        self.assertFalse(cloud.has_surfaced_format({"fmt_all": ["PMTILES"]}))
-        self.assertFalse(cloud.has_surfaced_format({"fmt_all": ["geoflatbuffer/sozip"]}))
-        self.assertFalse(cloud.has_surfaced_format({}))               # fmt_all absent
+        self.assertTrue(cloud.has_surfaced_format(
+            Entry(fmt_all=("FlatGeoBuf", "GeoParquet"))))
+        self.assertTrue(cloud.has_surfaced_format(Entry(fmt_all=("PARQUET",))))   # alias
+        self.assertFalse(cloud.has_surfaced_format(Entry(fmt_all=("PMTILES",))))
+        self.assertFalse(cloud.has_surfaced_format(Entry(fmt_all=("geoflatbuffer/sozip",))))
+        self.assertFalse(cloud.has_surfaced_format(Entry()))          # fmt_all absent
 
     def test_latest_leaf_per_format_alias_folded(self):
         # PARQUET / FGB (alias) sont fondus sous GeoParquet / FlatGeoBuf via format_label.
@@ -1203,17 +1184,17 @@ class TestCloud(unittest.TestCase):
             self._leaf("GeoParquet", "2026-03-15", "https://x/pq-pin"),
             self._leaf("FlatGeoBuf", "2026-06-15", "https://x/fgb-new"),  # pas de 2026-03-15
         ]
-        pinned = {l: e["href"] for l, e in
+        pinned = {l: e.href for l, e in
                   cloud.latest_leaf_per_format(entries, "2026-03-15")}
         self.assertEqual(pinned["GeoParquet"], "https://x/pq-pin")     # édition épinglée
         self.assertEqual(pinned["FlatGeoBuf"], "https://x/fgb-new")    # repli : épingle absente
         # sans épingle → la plus récente pour chaque format
-        latest = {l: e["href"] for l, e in cloud.latest_leaf_per_format(entries)}
+        latest = {l: e.href for l, e in cloud.latest_leaf_per_format(entries)}
         self.assertEqual(latest["GeoParquet"], "https://x/pq-new")
 
     @staticmethod
     def _file(href):
-        return {"is_dir": False, "href": href, "title": ""}
+        return Entry(href=href)
 
     def test_fetch_product_layers_merges_and_flags_sozip(self):
         # sonde complète : fusion des couches inter-formats, exclusion des .md5, détection
@@ -1227,16 +1208,16 @@ class TestCloud(unittest.TestCase):
             "R/fgb": (2, "", [self._file("R/fgb/batiment.fgb.zip"),
                               self._file("R/fgb/batiment.fgb.zip.md5")], True),
         }
-        out = cloud.fetch_product_layers(_FakeClient(feeds), {"href": "R"})
-        self.assertEqual([f["label"] for f in out["formats"]], ["GeoParquet", "FlatGeoBuf"])
-        self.assertFalse(out["formats"][0]["sozip"])     # .parquet brut
-        self.assertTrue(out["formats"][1]["sozip"])       # .fgb.zip → SOZip
-        couches = {c["name"]: set(c["urls"]) for c in out["couches"]}
-        self.assertEqual(couches, {"batiment": {"GeoParquet", "FlatGeoBuf"},
+        out = cloud.fetch_product_layers(_FakeClient(feeds), Entry(href="R"))
+        self.assertEqual([f.label for f in out.formats], ["GeoParquet", "FlatGeoBuf"])
+        self.assertFalse(out.formats[0].sozip)           # .parquet brut
+        self.assertTrue(out.formats[1].sozip)             # .fgb.zip → SOZip
+        layers = {c.name: set(c.urls) for c in out.layers}
+        self.assertEqual(layers, {"batiment": {"GeoParquet", "FlatGeoBuf"},
                                    "adresse": {"GeoParquet"}})   # fusion + .md5 exclu
-        self.assertEqual(out["zone_label"], "France entière")
-        self.assertEqual(out["edition"], "2026-03-15")
-        self.assertEqual(out["degraded"], [])
+        self.assertEqual(out.zone_label, "France entière")
+        self.assertEqual(out.edition, "2026-03-15")
+        self.assertEqual(out.degraded, [])
 
     def test_fetch_product_layers_flags_degraded_leaf(self):
         # feuille d'un format injoignable : format écarté MAIS signalé (degraded), les
@@ -1247,28 +1228,29 @@ class TestCloud(unittest.TestCase):
             "R/pq": (1, "", [self._file("R/pq/batiment.parquet")], True),
             "R/fgb": None,                                # feuille inaccessible
         }
-        out = cloud.fetch_product_layers(_FakeClient(feeds), {"href": "R"})
-        self.assertEqual([f["label"] for f in out["formats"]], ["GeoParquet"])
-        self.assertEqual(out["degraded"], ["FlatGeoBuf"])
+        out = cloud.fetch_product_layers(_FakeClient(feeds), Entry(href="R"))
+        self.assertEqual([f.label for f in out.formats], ["GeoParquet"])
+        self.assertEqual(out.degraded, ["FlatGeoBuf"])
 
 
 class TestCloudBlock(unittest.TestCase):
-    LAYERS = {
-        "formats": [{"label": "GeoParquet", "edition": "2026-06-15", "sozip": False},
-                    {"label": "FlatGeoBuf", "edition": "2026-06-15", "sozip": True}],
-        "zone_label": "France entière",
-        "edition": "2026-06-15",
-        "couches": [
-            {"name": "cours_d_eau",
-             "urls": {"GeoParquet": "https://x/cours_d_eau.parquet",
-                      "FlatGeoBuf": "https://x/cours_d_eau.fgb.zip"}},
-            {"name": "troncon_de_route",           # présent en GeoParquet seulement
-             "urls": {"GeoParquet": "https://x/troncon_de_route.parquet"}},
+    ACCESS = cloud.DirectAccess(
+        formats=[cloud.CloudFormat("GeoParquet", "2026-06-15", sozip=False),
+                 cloud.CloudFormat("FlatGeoBuf", "2026-06-15", sozip=True)],
+        zone_label="France entière",
+        edition="2026-06-15",
+        layers=[
+            cloud.Layer("cours_d_eau",
+                        {"GeoParquet": "https://x/cours_d_eau.parquet",
+                         "FlatGeoBuf": "https://x/cours_d_eau.fgb.zip"}),
+            cloud.Layer("troncon_de_route",      # présent en GeoParquet seulement
+                        {"GeoParquet": "https://x/troncon_de_route.parquet"}),
         ],
-    }
+        degraded=[],
+    )
 
     def test_cloud_block_structure(self):
-        html = render.cloud_block(self.LAYERS)
+        html = render.cloud_block(self.ACCESS)
         self.assertIn('class="cloud-dt"', html)
         self.assertIn("Cloud-native", html)
         self.assertIn("Couches disponibles (2)", html)   # décompte des couches
@@ -1287,20 +1269,16 @@ class TestCloudBlock(unittest.TestCase):
         self.assertIn('href="https://x/troncon_de_route.parquet"', html)  # présent en GeoParquet
 
     def test_cloud_block_help_link_optional(self):
-        self.assertNotIn("exemples et tutoriels", render.cloud_block(self.LAYERS))
-        with_link = render.cloud_block(self.LAYERS, help_url="https://tuto")
+        self.assertNotIn("exemples et tutoriels", render.cloud_block(self.ACCESS))
+        with_link = render.cloud_block(self.ACCESS, help_url="https://tuto")
         self.assertIn('href="https://tuto"', with_link)
         self.assertIn("exemples et tutoriels", with_link)
 
-    def test_cloud_block_empty_layers(self):
-        self.assertEqual(render.cloud_block({}), "")
-        self.assertEqual(render.cloud_block({"formats": [], "couches": []}), "")
-
     def test_cloud_block_tuto_tabs(self):
         # sans tuto_tabs : pas d'onglets
-        self.assertNotIn("cloud-tabs", render.cloud_block(self.LAYERS))
+        self.assertNotIn("cloud-tabs", render.cloud_block(self.ACCESS))
         # avec tuto_tabs : onglets CSS (radios + labels, 1er coché) + panneaux
-        with_tabs = render.cloud_block(self.LAYERS, tuto_tabs=[
+        with_tabs = render.cloud_block(self.ACCESS, tuto_tabs=[
             ("DuckDB", "<pre><code>a</code></pre>"),
             ("Python", "<pre><code>b</code></pre>")])
         self.assertIn('<details class="cloud-tuto">', with_tabs)   # section repliable
@@ -1318,20 +1296,20 @@ class TestCloudBlock(unittest.TestCase):
         # garde-fou : le CSS ne sait afficher que MAX_CLOUD_TABS panneaux → au-delà, les
         # onglets en trop sont tronqués (pas de panneau invisible).
         tabs = [(f"T{i}", f"<pre><code>{i}</code></pre>") for i in range(6)]
-        html = render.cloud_block(self.LAYERS, tuto_tabs=tabs)
+        html = render.cloud_block(self.ACCESS, tuto_tabs=tabs)
         self.assertEqual(html.count("cloud-tab-radio"), render.MAX_CLOUD_TABS)
         self.assertIn(">T0</label>", html)
         self.assertNotIn(">T4</label>", html)     # au-delà de 4 onglets : tronqué
 
     def test_card_grid_cloud_badge(self):
         html = render._card_grid([
-            {"href": "X/", "title": "X", "summary": "s", "cloud_native": True}])
+            render.Card(id="X", title="X", summary="s", cloud_native=True)])
         self.assertIn('class="cloud-badge"', html)
         self.assertIn("Cloud-native", html)
         self.assertIn('title="Interrogeable à distance', html)   # infobulle au survol
         # absent quand le produit n'a pas d'accès direct
         self.assertNotIn("cloud-badge", render._card_grid(
-            [{"href": "X/", "title": "X", "summary": "s"}]))
+            [render.Card(id="X", title="X", summary="s")]))
 
 
 class TestServices(unittest.TestCase):
@@ -1398,7 +1376,7 @@ class TestCloudOnly(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             ctx = Ctx(_FakeClient({}), d, footer="")
-            ok = _patch_cloud(ctx, Product({"id": "X"}), {"href": "R"}, d,
+            ok = _patch_cloud(ctx, Product({"id": "X"}), Entry(href="R"), d,
                               {"cloud_help_url": ""})
             self.assertFalse(ok)
             self.assertEqual(os.listdir(d), [])          # rien écrit
@@ -1414,7 +1392,7 @@ class TestCloudOnly(unittest.TestCase):
                 f.write(original)
             # client factice → all_entries None → _cloud_block renvoie "" → _splice_cloud None
             ctx = Ctx(_FakeClient({}), d, footer="")
-            ok = _patch_cloud(ctx, Product({"id": "X"}), {"href": "R"}, d,
+            ok = _patch_cloud(ctx, Product({"id": "X"}), Entry(href="R"), d,
                               {"cloud_help_url": ""})
             self.assertFalse(ok)
             with open(index, encoding="utf-8") as f:
@@ -1436,9 +1414,9 @@ class TestFailFast(unittest.TestCase):
 
     def test_fetch_dirs_fail_fast_cuts_on_first_dead_feed(self):
         # 3 frères dont un injoignable (absent du client factice → None).
-        dirs = [{"href": "vivant-1", "title": "SR 1"},
-                {"href": "mort", "title": "SR morte"},
-                {"href": "vivant-2", "title": "SR 2"}]
+        dirs = [Entry(href="vivant-1", title="SR 1"),
+                Entry(href="mort", title="SR morte"),
+                Entry(href="vivant-2", title="SR 2")]
         feeds = {"vivant-1": (0, "", [], True), "vivant-2": (0, "", [], True)}
         # défaut : le préchargement va au bout, le None est rendu tel quel à la descente
         # (c'est build_dir qui actera la fatalité, avec son fil d'Ariane).
@@ -1458,7 +1436,7 @@ class TestFailFast(unittest.TestCase):
         # < 2 frères : pas de préchargement du tout, donc rien à acter ici (la fatalité
         # est décidée à la descente). Vrai aussi en fail-fast.
         ctx = Ctx(_FakeClient({}), ".", footer="", fail_fast=True)
-        self.assertEqual(_fetch_dirs(ctx, [{"href": "mort", "title": "x"}]), {})
+        self.assertEqual(_fetch_dirs(ctx, [Entry(href="mort", title="x")]), {})
         self.assertEqual(ctx.errors, [])
 
 

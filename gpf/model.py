@@ -1,16 +1,37 @@
-"""Fonctions pures de formatage et d'identification des ressources."""
+"""Entrée de flux Atom, et fonctions pures de formatage et d'identification des
+ressources."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
 import urllib.parse
+from dataclasses import dataclass
 from datetime import datetime
 
 _MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MONTHS = ("janv.", "févr.", "mars", "avr.", "mai", "juin",
            "juil.", "août", "sept.", "oct.", "nov.", "déc.")
+
+
+@dataclass(frozen=True)
+class Entry:
+    """Une entrée de flux Atom : un sous-flux (is_dir) ou un fichier. Un champ absent
+    du flux garde sa valeur par défaut."""
+    title: str = ""
+    id: str = ""
+    updated: str = ""
+    is_dir: bool = False
+    href: str = ""
+    length: int | None = None
+    md5: str | None = None
+    fmt: str | None = None           # premier format déclaré
+    fmt_label: str | None = None
+    fmt_all: tuple[str, ...] = ()    # tous les formats déclarés
+    zone: str | None = None
+    zone_label: str | None = None
+    edition: str | None = None       # <gpf_dl:editionDate>
 
 
 def human_size(n: int | None) -> str:
@@ -80,13 +101,12 @@ def last_segment(url: str) -> str:
     return urllib.parse.unquote(url.rstrip("/").rsplit("/", 1)[-1])
 
 
-def resource_id(entry: dict) -> str:
+def resource_id(entry: Entry) -> str:
     """Identifiant d'une ressource, clé de jointure avec le catalogue : dernier
     segment de son <id> Atom (les titres peuvent se répéter), à défaut de son href ou
     de son titre."""
-    return (last_segment(entry.get("id") or "")
-            or last_segment(entry.get("href") or "")
-            or entry.get("title") or "item")
+    return (last_segment(entry.id) or last_segment(entry.href)
+            or entry.title or "item")
 
 
 def is_md5(text: str | None) -> bool:

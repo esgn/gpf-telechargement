@@ -7,8 +7,10 @@ Pour ajouter, retirer ou réordonner un niveau de classement, éditer GROUP_LEVE
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
+
+from .model import Entry
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,7 @@ class GroupLevel:
     """
     name: str
     description: str
-    key: Callable[[dict], tuple[str, str]]
+    key: Callable[[Entry], tuple[str, str]]
     reverse: bool
     collapse_when_single: bool
     sort_key: Callable[..., object] = lambda term, present, product_id=None: term
@@ -67,24 +69,24 @@ ZONE_LABELS = {
 }
 
 
-def zone_label(entry: dict) -> str:
+def zone_label(entry: Entry) -> str:
     """Libellé affiché d'une zone : celui de l'API s'il existe, sinon « CODE Nom »
     d'après ZONE_LABELS, sinon le code."""
-    code = entry["zone"]
-    api_label = entry["zone_label"]
+    code = entry.zone
+    api_label = entry.zone_label
     if api_label and api_label != code:
         return api_label
     name = ZONE_LABELS.get(code)
     return f"{code} {name}" if name else (api_label or code)
 
 
-def unlabeled_zones(entries: list[dict]) -> list[dict]:
+def unlabeled_zones(entries: list[Entry]) -> list[Entry]:
     """Une entrée par code zone que l'API ne nomme pas, pour que le build signale le
     fichier concerné."""
     seen: set[str] = set()
     out = []
     for e in entries:
-        code, lab = e["zone"], e["zone_label"]
+        code, lab = e.zone, e.zone_label
         if code and (not lab or lab == code) and code not in seen:
             seen.add(code)
             out.append(e)
@@ -153,11 +155,11 @@ def zone_sort_key(term: str, present: set | None = None,
 _RADIOMETRY_RE = re.compile(r"(RVB|IRC)")
 
 
-def radiometry(entry: dict) -> tuple[str, str]:
+def radiometry(entry: Entry) -> tuple[str, str]:
     """Radiométrie d'une sous-ressource d'imagerie, lue dans son titre faute de champ
     dédié : RVB, IRC ou « Graphe de mosaïquage ». ("", "") pour les autres produits,
     ce qui replie le niveau."""
-    title = entry.get("title") or ""
+    title = entry.title
     m = _RADIOMETRY_RE.search(title)
     if m:
         return (m.group(1), m.group(1))
@@ -202,10 +204,10 @@ FORMAT_LABELS = {
 }
 
 
-def format_label(entry: dict) -> str:
+def format_label(entry: Entry) -> str:
     """Libellé affiché d'un format : FORMAT_LABELS, sinon le libellé de l'API, sinon
     le code."""
-    return FORMAT_LABELS.get(entry["fmt"]) or entry["fmt_label"] or entry["fmt"]
+    return FORMAT_LABELS.get(entry.fmt) or entry.fmt_label or entry.fmt
 
 
 def uncurated_formats(codes) -> set[str]:
@@ -222,7 +224,7 @@ GROUP_LEVELS: list[GroupLevel] = [
         description="Ranger par territoire : national (FRA/FXX) d'abord, puis les "
                     "départements de métropole, puis les DROM/COM (codes d'un même "
                     "territoire rapprochés). Toujours conservé, même unique.",
-        key=lambda e: (e["zone"], zone_label(e)),
+        key=lambda e: (e.zone, zone_label(e)),
         reverse=False,
         collapse_when_single=False,
         sort_key=zone_sort_key,
@@ -232,8 +234,7 @@ GROUP_LEVELS: list[GroupLevel] = [
         description="Ranger par date d'édition (millésime), la plus récente en "
                     "premier. Replié s'il n'y a qu'une seule date : la valeur "
                     "figure déjà dans le nom des fichiers.",
-        key=lambda e: (e["editionDate"] or "sans-date",
-                       e["editionDate"] or "(date inconnue)"),
+        key=lambda e: (e.edition or "sans-date", e.edition or "(date inconnue)"),
         reverse=True,
         collapse_when_single=True,
     ),
@@ -255,14 +256,14 @@ GROUP_LEVELS: list[GroupLevel] = [
                     "sert de nom de dossier, forcé en majuscules (FLATGEOBUF, "
                     "GEOPARQUET…) pour une URL uniforme ; le libellé affiché reste "
                     "curé (format_label), en casse humaine.",
-        key=lambda e: (e["fmt"].upper(), format_label(e)),
+        key=lambda e: (e.fmt.upper(), format_label(e)),
         reverse=False,
         collapse_when_single=True,
     ),
 ]
 
 
-def surviving_levels(entries: list[dict],
+def surviving_levels(entries: list[Entry],
                      levels: list[GroupLevel]) -> list[GroupLevel]:
     """Niveaux restants pour ces entrées : un niveau `collapse_when_single` dont
     toutes les entrées ont la même valeur est retiré."""
@@ -303,35 +304,32 @@ def _normalize_zone_padding(code: str) -> str:
     return code
 
 
-def canonicalize_zones(entries: list[dict]) -> tuple[list[dict], list[str]]:
+def canonicalize_zones(entries: list[Entry]) -> tuple[list[Entry], list[str]]:
     """Remplace les codes INSEE d'outre-mer (D971…) par leur code ISO (GLP…) quand le
     même territoire est aussi présent sous un autre code, sauf si une même date
     d'édition existe sous les deux. Un code seul dans son territoire est gardé.
 
-    Renvoie (nouvelles entrées, codes non fusionnés faute de date commune) ; les
-    entrées d'origine ne sont pas modifiées."""
-    entries = [{**e, "zone": _normalize_zone_padding(e["zone"])} for e in entries]
+    Renvoie (nouvelles entrées, codes non fusionnés faute de date commune)."""
+    entries = [replace(e, zone=_normalize_zone_padding(e.zone)) for e in entries]
     dates: dict[str, set] = {}
     codes_by_territory: dict[str, set] = {}
     for e in entries:
-        z = e["zone"]
-        dates.setdefault(z, set()).add(e["editionDate"])
+        z = e.zone
+        dates.setdefault(z, set()).add(e.edition)
         territory = DROM_CANONICAL.get(z, z)
         codes_by_territory.setdefault(territory, set()).add(z)
-    iso_label = {e["zone"]: e["zone_label"] for e in entries}
+    iso_label = {e.zone: e.zone_label for e in entries}
 
     conflicts, out = [], []
     for e in entries:
-        iso = DROM_CANONICAL.get(e["zone"])
+        iso = DROM_CANONICAL.get(e.zone)
         has_duplicate = iso and len(codes_by_territory[iso]) > 1
         if not has_duplicate:
             out.append(e)
-        elif dates.get(iso) and (dates[e["zone"]] & dates[iso]):
-            conflicts.append(e["zone"])
+        elif dates.get(iso) and (dates[e.zone] & dates[iso]):
+            conflicts.append(e.zone)
             out.append(e)
         else:
-            merged = dict(e)
-            merged["zone"] = iso
-            merged["zone_label"] = iso_label.get(iso) or e["zone_label"]
-            out.append(merged)
+            out.append(replace(e, zone=iso,
+                               zone_label=iso_label.get(iso) or e.zone_label))
     return out, sorted(set(conflicts))

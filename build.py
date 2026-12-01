@@ -26,7 +26,7 @@ from gpf.api import Client, fetch_capabilities, log
 from gpf.catalogue import Catalogue, CatalogueError, load_catalogue
 from gpf.crawl import Ctx, FailFast, build_dir, prune_subdirs
 from gpf.markdown import split_sections, to_html
-from gpf.model import fmt_datetime, resource_id, slug
+from gpf.model import Entry, fmt_datetime, resource_id, slug
 from gpf.rules import uncurated_formats
 from gpf.validate import check_drift
 
@@ -44,12 +44,12 @@ _CLOUD_END = "<!--cloud-native:end-->"
 
 
 def _section_card(product, title: str, cat: Catalogue,
-                  cloud_native: bool = False) -> dict:
-    """Carte d'un produit pour l'accueil et les pages de thème (cf. _cards)."""
-    return {"id": product.id, "title": title, "summary": product.summary,
-            "update": product.update, "order": product.order,
-            "retired": product.retired, "cloud_native": cloud_native,
-            "producers": cat.resolve_producers(product)}
+                  cloud_native: bool = False) -> render.Card:
+    """Carte d'un produit pour l'accueil et la page de son thème."""
+    return render.Card(id=product.id, title=title, summary=product.summary,
+                       update=product.update, order=product.order,
+                       retired=product.retired, cloud_native=cloud_native,
+                       producers=cat.resolve_producers(product))
 
 
 def _product_crumbs(theme_label: str, title: str) -> list[tuple[str, int]]:
@@ -65,17 +65,17 @@ def _filtered_out(only: str | None, only_theme: str | None,
                 or (only_theme and only_theme != theme))
 
 
-def _warn_uncurated_formats(ctx: Ctx, resources: list[dict]) -> None:
+def _warn_uncurated_formats(ctx: Ctx, resources: list[Entry]) -> None:
     """Signale les codes de format absents de rules.FORMAT_LABELS. Ils sont lus au
     capabilities, donc tous vérifiés, même avec --only."""
-    codes = {c for r in resources for c in r.get("fmt_all", ())}
+    codes = {c for r in resources for c in r.fmt_all}
     for code in sorted(uncurated_formats(codes)):
         log(f"  ⚠ format « {code} » exposé par le service mais sans libellé curé "
             f"(repli sur l'API) — à ajouter dans rules.FORMAT_LABELS.")
         ctx.warnings.append(f"format « {code} » sans libellé curé (rules.FORMAT_LABELS)")
 
 
-def _fetch_chunk_live(ctx: Ctx, cat: Catalogue) -> dict:
+def _fetch_chunk_live(ctx: Ctx, cat: Catalogue) -> dict[str, Entry]:
     """Ressources du service chunk, par id. {} si aucun produit inclus n'a d'accès
     direct, ou si le service ne répond pas : le build continue alors sans badges ni
     encarts."""
@@ -100,25 +100,25 @@ def _cloud_tuto(product_id: str) -> tuple[str, list[tuple[str, str]]]:
         return split_sections(f.read())
 
 
-def _cloud_block(ctx: Ctx, resource_entry: dict, product, site: dict) -> str:
+def _cloud_block(ctx: Ctx, resource_entry: Entry, product, site: dict) -> str:
     """HTML de l'encart d'accès direct d'un produit : couches lues sur le service
     chunk, puis tutos. "" si aucune couche n'est exploitable (signalé)."""
-    layers = cloud.fetch_product_layers(ctx.client, resource_entry, product.cloud_edition)
-    if not layers:
+    access = cloud.fetch_product_layers(ctx.client, resource_entry, product.cloud_edition)
+    if not access:
         rid = resource_id(resource_entry)
         log(f"  ! « {product.id} » : ressource cloud-native « {rid} » sans couche "
             "exploitable au build — encart omis.")
         ctx.warnings.append(f"{product.id} : cloud-native sans couche exploitable ({rid})")
         return ""
     # Formats annoncés mais injoignables : absents de l'encart, et signalés.
-    if layers.get("degraded"):
-        fmts = ", ".join(layers["degraded"])
+    if access.degraded:
+        fmts = ", ".join(access.degraded)
         log(f"  ! « {product.id} » : format(s) cloud-native injoignable(s) au build "
             f"({fmts}) — retiré(s) de l'encart.")
         ctx.warnings.append(f"{product.id} : format(s) cloud injoignable(s) au build ({fmts})")
     # Édition épinglée introuvable : repli sur la plus récente, signalé.
     if product.cloud_edition and all(
-            f["edition"] != product.cloud_edition for f in layers["formats"]):
+            f.edition != product.cloud_edition for f in access.formats):
         log(f"  ! « {product.id} » : édition cloud épinglée « {product.cloud_edition} » "
             "introuvable — repli sur la plus récente.")
         ctx.warnings.append(f"{product.id} : cloud_edition « {product.cloud_edition} » "
@@ -130,7 +130,7 @@ def _cloud_block(ctx: Ctx, resource_entry: dict, product, site: dict) -> str:
             f"{render.MAX_CLOUD_TABS} onglets affichables — sections en trop tronquées.")
         ctx.warnings.append(f"{product.id} : tuto à {len(tuto_tabs)} sections, "
                             f"tronqué à {render.MAX_CLOUD_TABS} onglets")
-    return render.cloud_block(layers, help_url=site["cloud_help_url"],
+    return render.cloud_block(access, help_url=site["cloud_help_url"],
                               tuto_intro=tuto_intro, tuto_tabs=tuto_tabs)
 
 
@@ -163,7 +163,7 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
     _warn_uncurated_formats(ctx, resources)
     chunk_live = _fetch_chunk_live(ctx, cat)
 
-    sections: dict[str, list[dict]] = {}   # cartes par thème
+    sections: dict[str, list[render.Card]] = {}   # cartes par thème
     keep_themes: set[str] = set()
     built = 0
     aborted = False                        # arrêt par --fail-fast
@@ -181,7 +181,7 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
         #    reste complète.
         theme = cat.resolve_theme(product)
         theme_dir = slug(theme)
-        title = product.title or (entry and entry["title"]) or product.id
+        title = product.title or (entry and entry.title) or product.id
         keep_themes.add(theme_dir)
         # Accès direct annoncé par le capabilities ; le badge est retiré plus bas si
         # l'encart se révèle vide.
@@ -204,7 +204,7 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
                 cloud_html = (_cloud_block(ctx, cloud_entry, product, site)
                               if has_cloud else "")
                 if has_cloud and not cloud_html:
-                    card["cloud_native"] = False
+                    card.cloud_native = False
                 _build_product(ctx, product, entry, prod_dir, title,
                                cat.theme_label(theme), cloud_html)
         except FailFast as stop:
@@ -257,7 +257,7 @@ def _build_product(ctx: Ctx, product, entry, prod_dir, title, theme_label,
                    cloud_html: str = "") -> None:
     """Fiche produit : crawl de l'arborescence, puis insertion en haut de la page de
     l'en-tête du produit et de l'encart `cloud_html`."""
-    build_dir(ctx, entry["href"], prod_dir, _product_crumbs(theme_label, title), depth=1)
+    build_dir(ctx, entry.href, prod_dir, _product_crumbs(theme_label, title), depth=1)
     cloud_section = f"{_CLOUD_START}{cloud_html}{_CLOUD_END}" if cloud_html else ""
     header = render.product_header(product) + cloud_section + "<hr>"
     _prepend_body(os.path.join(prod_dir, "index.html"), header)
@@ -273,7 +273,7 @@ def _splice_cloud(page: str, inner: str) -> str | None:
     return page[:i] + _CLOUD_START + inner + _CLOUD_END + page[j + len(_CLOUD_END):]
 
 
-def _patch_cloud(ctx: Ctx, product, resource_entry: dict, prod_dir: str, site: dict) -> bool:
+def _patch_cloud(ctx: Ctx, product, resource_entry: Entry, prod_dir: str, site: dict) -> bool:
     """Régénère l'encart cloud-native d'une fiche déjà construite, sans re-crawler.
     Renvoie False, sans rien écrire, si la fiche ou ses marqueurs manquent."""
     index = os.path.join(prod_dir, "index.html")
@@ -369,48 +369,26 @@ def _prepend_body(index_path: str, html_fragment: str) -> None:
         f.write(page)
 
 
-def _cards(entries: list[dict], prefix: str, depth: int = 0) -> list[dict]:
-    """Cartes prêtes à afficher, triées par `order` (ordre du catalogue à égalité).
-    `prefix` précède les liens ; `depth` (0 pour l'accueil, 1 pour une page de thème)
-    sert aux chemins relatifs des logos."""
-    up = "../" * depth
-    return [{"href": f'{prefix}{e["id"]}/', "title": e["title"],
-             "summary": e["summary"], "update": e.get("update", ""),
-             "retired": e.get("retired", False),
-             "cloud_native": e.get("cloud_native", False),
-             "producers": _card_producers(e.get("producers"), up)}
-            for e in sorted(entries, key=lambda e: e["order"])]
-
-
-def _card_producers(producers: list[dict] | None, up: str) -> list[dict]:
-    """Producteurs d'une carte, logos en chemin relatif depuis la page (`up`)."""
-    return [{"name": p["name"],
-             "logo": f"{up}assets/{p['logo']}" if p["logo"] else ""}
-            for p in (producers or [])]
-
-
 def _write_theme_pages(ctx: Ctx, cat: Catalogue, sections) -> None:
     """Une page d'index par thème (ses produits en grille) sous /<theme>/."""
     for theme_id, label in cat.themes_in_display_order():
-        entries = sections.get(theme_id)
-        if not entries:
+        cards = sections.get(theme_id)
+        if not cards:
             continue
         crumbs = render.breadcrumb([("Accueil", 1), (label, 0)])
         ctx.write_page(os.path.join(ctx.out_dir, slug(theme_id)),
-                       label, render.theme_body(label, _cards(entries, "", depth=1)),
-                       crumbs)
+                       label, render.theme_body(label, cards), crumbs)
 
 
 def _write_home(ctx: Ctx, cat: Catalogue, sections) -> None:
     site = cat.site
     ordered = []
     for theme_id, label in cat.themes_in_display_order():
-        entries = sections.get(theme_id)
-        if not entries:
+        cards = sections.get(theme_id)
+        if not cards:
             continue
         ordered.append({"id": theme_id, "label": label,
-                        "href": f"{slug(theme_id)}/",
-                        "cards": _cards(entries, f"{slug(theme_id)}/")})
+                        "href": f"{slug(theme_id)}/", "cards": cards})
     body = render.home_body(ordered, site_title=site["title"],
                             intro=site["intro"], help_url=site["official_help_url"],
                             help_text=site["help_text"],

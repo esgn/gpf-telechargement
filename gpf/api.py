@@ -14,8 +14,10 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from typing import NamedTuple
 
-from .atom import parse_feed
+from .atom import FeedPage, parse_feed
+from .model import Entry
 
 # Le pare-feu de data.geopf.fr renvoie 403 au User-Agent par défaut de urllib et à
 # tout User-Agent contenant « bot ».
@@ -29,6 +31,15 @@ _BACKOFF_CAP = 60.0   # secondes, avant aléa
 
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
+
+
+class Listing(NamedTuple):
+    """Toutes les entrées d'un flux, pages réunies. `complete` est faux si une page
+    autre que la première a échoué."""
+    total: int              # nombre d'entrées annoncé par le flux
+    updated: str
+    entries: list[Entry]
+    complete: bool
 
 
 def _parse_retry_after(headers) -> float | None:
@@ -165,9 +176,9 @@ class Client:
             f"(dernière cause : {last_cause}) : {url}")
         return None
 
-    def feed(self, feed_url: str, page: int = 1):
-        """Une page d'un flux : (pagecount, totalentries, feed_updated, entries), ou
-        None si elle est inaccessible ou que son XML est invalide."""
+    def feed(self, feed_url: str, page: int = 1) -> FeedPage | None:
+        """Une page d'un flux, ou None si elle est inaccessible ou que son XML est
+        invalide."""
         sep = "&" if "?" in feed_url else "?"
         data = self._get(f"{feed_url}{sep}page={page}&limit={self.page_size}")
         if data is None:
@@ -178,10 +189,8 @@ class Client:
             log(f"  ! XML invalide ({e}) sur {feed_url} (page {page})")
             return None
 
-    def all_entries(self, feed_url: str, parallel: bool = True):
-        """Toutes les entrées d'un flux, pages réunies : (totalentries, feed_updated,
-        entries, complete), ou None si la première page échoue. `complete` est faux
-        si une autre page a échoué.
+    def all_entries(self, feed_url: str, parallel: bool = True) -> Listing | None:
+        """Toutes les entrées d'un flux, ou None si sa première page échoue.
 
         Les pages 2 et suivantes partent en parallèle si `parallel`. Passer
         parallel=False quand l'appel tourne déjà dans un worker (crawl._fetch_dirs),
@@ -189,9 +198,8 @@ class Client:
         first = self.feed(feed_url, page=1)
         if first is None:
             return None
-        pagecount, total, updated, entries = first
-        entries = list(entries)
-        rest = range(2, pagecount + 1)
+        entries = list(first.entries)
+        rest = range(2, first.pagecount + 1)
 
         # Pages concaténées dans l'ordre d'arrivée : les appelants trient eux-mêmes.
         if parallel and rest:
@@ -204,28 +212,29 @@ class Client:
             pages = (self.feed(feed_url, page=p) for p in rest)
 
         complete = True
-        for more in pages:
-            if more is None:
+        for page in pages:
+            if page is None:
                 complete = False
                 continue
-            entries.extend(more[3])
+            entries.extend(page.entries)
 
         # Un écart avec le total annoncé, sans page en échec, trahit une anomalie de l'API.
-        if complete and len(entries) != total:
+        if complete and len(entries) != first.total:
             log(f"  ! {feed_url} : {len(entries)} entrées collectées "
-                f"pour {total} annoncées (flux Atom)")
-        return total, updated, entries, complete
+                f"pour {first.total} annoncées (flux Atom)")
+        return Listing(first.total, first.updated, entries, complete)
 
 
-def fetch_capabilities(client: Client, base_url: str, *, label: str = "catalogue"):
+def fetch_capabilities(client: Client, base_url: str, *,
+                       label: str = "catalogue") -> list[Entry] | None:
     """Ressources d'un service (niveau capabilities), ou None si la liste est
     inaccessible ou incomplète : une liste tronquée ferait disparaître des produits.
     L'appelant décide si c'est fatal ; `label` nomme le service dans les messages."""
-    got = client.all_entries(base_url + "/capabilities")
-    if got is None:
+    listing = client.all_entries(base_url + "/capabilities")
+    if listing is None:
         log(f"  ! {label} inaccessible.")
         return None
-    if not got[3]:
+    if not listing.complete:
         log(f"  ! {label} partiellement récupéré (une page a échoué).")
         return None
-    return got[2]
+    return listing.entries

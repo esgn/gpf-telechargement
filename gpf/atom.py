@@ -13,8 +13,9 @@ type, un fichier. Les volumes d'un fichier découpé (.7z.001…) sont en rel="s
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from typing import NamedTuple
 
-from .model import is_md5
+from .model import Entry, is_md5
 
 NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -25,14 +26,17 @@ _ATOM_TYPE = "application/atom+xml"
 _FILE_RELS = {"alternate", "section"}
 
 
-def parse_feed(xml_bytes: bytes):
-    """Lit un <feed> Atom. Renvoie (pagecount, totalentries, feed_updated, entries).
+class FeedPage(NamedTuple):
+    """Une page d'un flux Atom."""
+    pagecount: int
+    total: int              # nombre d'entrées annoncé pour tout le flux
+    updated: str
+    entries: list[Entry]
 
-    Chaque entrée est un dict : title, id, updated, is_dir, href, length, md5,
-    fmt, fmt_label, fmt_all, zone, zone_label, editionDate. `fmt` est le premier
-    format déclaré, `fmt_all` la liste de tous (utile au niveau capabilities). Les
-    entrées sans lien exploitable sont ignorées. Lève ET.ParseError si le XML est
-    tronqué."""
+
+def parse_feed(xml_bytes: bytes) -> FeedPage:
+    """Lit un <feed> Atom. Les entrées sans lien exploitable sont ignorées. Lève
+    ET.ParseError si le XML est tronqué."""
     root = ET.fromstring(xml_bytes)
     pagecount = _int(_gpf_attr(root, "pagecount"), 1)
     totalentries = _int(_gpf_attr(root, "totalentries"), 0)
@@ -48,25 +52,25 @@ def parse_feed(xml_bytes: bytes):
         fmt = e.find("gpf_dl:format", NS)
         zone = e.find("gpf_dl:zone", NS)
 
-        entries.append({
-            "title": e.findtext("atom:title", default="", namespaces=NS).strip(),
-            "id": e.findtext("atom:id", default="", namespaces=NS).strip(),
-            "updated": e.findtext("atom:updated", default="", namespaces=NS).strip(),
-            "is_dir": (link.get("type") or "").strip() == _ATOM_TYPE,
-            "href": link.get("href"),
-            "length": _int(_gpf_attr(link, "length"), None),
+        entries.append(Entry(
+            title=e.findtext("atom:title", default="", namespaces=NS).strip(),
+            id=e.findtext("atom:id", default="", namespaces=NS).strip(),
+            updated=e.findtext("atom:updated", default="", namespaces=NS).strip(),
+            is_dir=(link.get("type") or "").strip() == _ATOM_TYPE,
+            href=link.get("href"),
+            length=_int(_gpf_attr(link, "length"), None),
             # <content> contient le MD5 pour un fichier, une description sinon.
-            "md5": content if is_md5(content) else None,
-            "fmt": _plain_attr(fmt, "term"),
-            "fmt_label": _plain_attr(fmt, "label"),
-            "fmt_all": [t for f in e.findall("gpf_dl:format", NS)
-                        if (t := _plain_attr(f, "term"))],
-            "zone": _plain_attr(zone, "term"),
-            "zone_label": _plain_attr(zone, "label"),
-            "editionDate": (e.findtext("gpf_dl:editionDate", default="",
-                                       namespaces=NS).strip() or None),
-        })
-    return pagecount, totalentries, feed_updated, entries
+            md5=content if is_md5(content) else None,
+            fmt=_plain_attr(fmt, "term"),
+            fmt_label=_plain_attr(fmt, "label"),
+            fmt_all=tuple(t for f in e.findall("gpf_dl:format", NS)
+                          if (t := _plain_attr(f, "term"))),
+            zone=_plain_attr(zone, "term"),
+            zone_label=_plain_attr(zone, "label"),
+            edition=(e.findtext("gpf_dl:editionDate", default="",
+                                namespaces=NS).strip() or None),
+        ))
+    return FeedPage(pagecount, totalentries, feed_updated, entries)
 
 
 def _int(value, default):

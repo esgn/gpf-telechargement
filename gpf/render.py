@@ -8,10 +8,47 @@ from __future__ import annotations
 
 import html
 import os
+from dataclasses import dataclass, field
 from string import Template
 
 from .api import log
+from .cloud import DirectAccess
 from .model import fmt_date, human_size
+
+
+@dataclass(frozen=True)
+class ListingRow:
+    """Ligne de listing_table : un fichier, ou un sous-dossier (is_dir)."""
+    name: str
+    href: str
+    is_dir: bool = False
+    date: str = ""
+    size: int | None = None
+    md5: str | None = None
+
+
+@dataclass(frozen=True)
+class NavRow:
+    """Ligne de nav_table : un dossier de navigation, décrit par ses formats et la
+    taille totale de son contenu."""
+    name: str
+    href: str
+    formats: list[str] | None = None    # None : colonne sans objet (page d'un format)
+    size: int | None = None
+    date: str = ""
+
+
+@dataclass
+class Card:
+    """Carte d'un produit, sur l'accueil et sur la page de son thème."""
+    id: str                             # dossier du produit dans celui du thème
+    title: str
+    summary: str = ""
+    update: str = ""
+    order: int = 0                      # rang dans la grille ; à égalité, catalogue
+    retired: bool = False
+    cloud_native: bool = False
+    producers: list[dict] = field(default_factory=list)   # [{name, logo}] du catalogue
 
 # --------------------------------------------------------------------------- #
 # Tout le style du site, écrit dans style.css par write_stylesheet.
@@ -725,19 +762,18 @@ def breadcrumb(crumbs: list[tuple[str, int]]) -> str:
     return '<nav class="crumbs" aria-label="Fil d\'Ariane">' + " / ".join(parts) + "</nav>"
 
 
-def listing_table(rows: list[dict]) -> str:
-    """Table de fichiers et dossiers. `rows` : {name, href, is_dir, date, size, md5},
-    déjà triés. Les data-label servent d'en-têtes de colonne sur mobile, où le CSS
-    empile les lignes."""
+def listing_table(rows: list[ListingRow]) -> str:
+    """Table de fichiers et dossiers, `rows` déjà triés. Les data-label servent
+    d'en-têtes de colonne sur mobile, où le CSS empile les lignes."""
     trs = []
     for r in rows:
-        cls = ' class="dir"' if r["is_dir"] else ""
-        name = f'<a href="{esc(r["href"])}"{cls}>{esc(r["name"])}</a>'
-        size = "" if r["is_dir"] else human_size(r.get("size"))
-        md5 = f'<code>{esc(r["md5"])}</code>' if r.get("md5") else ""
+        cls = ' class="dir"' if r.is_dir else ""
+        name = f'<a href="{esc(r.href)}"{cls}>{esc(r.name)}</a>'
+        size = "" if r.is_dir else human_size(r.size)
+        md5 = f"<code>{esc(r.md5)}</code>" if r.md5 else ""
         trs.append(
             f"<tr><td>{name}</td>"
-            f'<td data-label="Modifié le">{esc(fmt_date(r.get("date")))}</td>'
+            f'<td data-label="Modifié le">{esc(fmt_date(r.date))}</td>'
             f'<td class="num" data-label="Taille">{size}</td>'
             f'<td class="md5">{md5}</td></tr>')
     return (
@@ -746,13 +782,12 @@ def listing_table(rows: list[dict]) -> str:
         f'<tbody>{"".join(trs)}</tbody></table></div>')
 
 
-def nav_table(rows: list[dict]) -> str:
-    """Table de dossiers de navigation, décrits par leurs formats et leur taille
-    totale. `rows` : {name, href, date, formats, size}. Une colonne n'apparaît que si
-    au moins une ligne la renseigne."""
-    show_date = any(r.get("date") for r in rows)
-    show_formats = any(r.get("formats") for r in rows)
-    show_size = any(r.get("size") is not None for r in rows)
+def nav_table(rows: list[NavRow]) -> str:
+    """Table de dossiers de navigation. Une colonne n'apparaît que si au moins une
+    ligne la renseigne."""
+    show_date = any(r.date for r in rows)
+    show_formats = any(r.formats for r in rows)
+    show_size = any(r.size is not None for r in rows)
     head = ["<th>Nom</th>"]
     if show_date:
         head.append("<th>Modifié le</th>")
@@ -763,14 +798,14 @@ def nav_table(rows: list[dict]) -> str:
     trs = []
     for r in rows:
         # class="dir" : mêmes repères visuels (📁 + « / ») que les dossiers du listing.
-        cells = [f'<td><a href="{esc(r["href"])}" class="dir">{esc(r["name"])}</a></td>']
+        cells = [f'<td><a href="{esc(r.href)}" class="dir">{esc(r.name)}</a></td>']
         if show_date:
-            cells.append(f'<td data-label="Modifié le">{esc(fmt_date(r.get("date")))}</td>')
+            cells.append(f'<td data-label="Modifié le">{esc(fmt_date(r.date))}</td>')
         if show_formats:
-            fmts = ", ".join(esc(f) for f in (r.get("formats") or []))
+            fmts = ", ".join(esc(f) for f in (r.formats or []))
             cells.append(f'<td class="formats" data-label="Formats disponibles">{fmts}</td>')
         if show_size:
-            size = human_size(r["size"]) if r.get("size") is not None else ""
+            size = human_size(r.size) if r.size is not None else ""
             cells.append(f'<td class="num" data-label="Taille">{size}</td>')
         trs.append(f"<tr>{''.join(cells)}</tr>")
     return (
@@ -864,32 +899,29 @@ def _cloud_tabs(intro: str, tabs: list[tuple[str, str]] | None) -> str:
             + "</div></details>")
 
 
-def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
+def cloud_block(access: DirectAccess, *, help_url: str = "", tuto_intro: str = "",
                 tuto_tabs: list[tuple[str, str]] | None = None) -> str:
     """Encart « Accès direct pour l'analyse », replié, en haut de la fiche : formats,
     tutos en onglets, puis table des couches avec un bouton « Copier » par format (ces
-    fichiers de plusieurs Gio s'interrogent à distance, on ne les télécharge pas).
-    `layers` : résultat de cloud.fetch_product_layers ; "" s'il est vide."""
-    if not layers or not layers.get("formats") or not layers.get("couches"):
-        return ""
-    # (clé de c["urls"], libellé affiché, suffixé « (SOZip) » pour un format zippé).
-    labels = [(f["label"], f'{f["label"]} (SOZip)' if f.get("sozip") else f["label"])
-              for f in layers["formats"]]
+    fichiers de plusieurs Gio s'interrogent à distance, on ne les télécharge pas)."""
+    # (clé de c.urls, libellé affiché, suffixé « (SOZip) » pour un format zippé).
+    labels = [(f.label, f"{f.label} (SOZip)" if f.sozip else f.label)
+              for f in access.formats]
 
     meta = [", ".join(esc(disp) for _, disp in labels)]
-    if layers.get("zone_label"):
-        meta.append(esc(layers["zone_label"]))
+    if access.zone_label:
+        meta.append(esc(access.zone_label))
     meta.append("un fichier par couche")
-    if layers.get("edition"):
-        meta.append("dernière édition " + esc(layers["edition"]))
+    if access.edition:
+        meta.append("dernière édition " + esc(access.edition))
 
     # Une ligne par couche, une colonne par format (un tiret si la couche y manque).
     head = "<th>Couche</th>" + "".join(f"<th>{esc(disp)}</th>" for _, disp in labels)
     trs = []
-    for c in layers["couches"]:
-        cells = [f'<td>{esc(c["name"])}</td>']
+    for c in access.layers:
+        cells = [f'<td>{esc(c.name)}</td>']
         for key, disp in labels:
-            url = c["urls"].get(key)
+            url = c.urls.get(key)
             if url:
                 cells.append(
                     f'<td data-label="{esc(disp)}"><a class="cloud-copy"'
@@ -910,7 +942,7 @@ def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
                 "exemples et tutoriels</a>.")
     how += "</p>"
 
-    n = len(layers["couches"])
+    n = len(access.layers)
     tuto = _cloud_tabs(tuto_intro, tuto_tabs)
     return (
         '<details class="cloud-dt">'
@@ -930,42 +962,43 @@ def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
         "</details>")
 
 
-def _producer_badge(producers: list[dict] | None) -> str:
+def _producer_badge(producers: list[dict], up: str) -> str:
     """Badge des producteurs d'une carte : le logo de chacun, ou son nom s'il n'en a
-    pas. `producers` : [{name, logo}], logo en chemin relatif."""
+    pas. `up` mène de la page à la racine du site, où se trouve assets/."""
     if not producers:
         return ""
     parts = []
     for p in producers:
         name = esc(p["name"])
-        if p.get("logo"):
-            parts.append(f'<img src="{esc(p["logo"])}" alt="{name}" loading="lazy">')
+        if p["logo"]:
+            src = esc(f"{up}assets/{p['logo']}")
+            parts.append(f'<img src="{src}" alt="{name}" loading="lazy">')
         else:
             parts.append(f"<span>{name}</span>")
     return f'<span class="producer">{"".join(parts)}</span>'
 
 
-def _card_grid(cards: list[dict]) -> str:
-    """Grille de cartes produit {href, title, summary, update, retired,
-    cloud_native, producers}."""
+def _card_grid(cards: list[Card], *, prefix: str = "", up: str = "") -> str:
+    """Grille de cartes triées par `order`. `prefix` précède le lien de chaque carte ;
+    `up` mène de la page à la racine du site, pour les logos."""
     items = []
-    for c in cards:
-        retired = c.get("retired", False)
-        li_cls = ' class="retired"' if retired else ""
-        a_cls = "card card--retired" if retired else "card"
-        flag = '<span class="retired-flag">Arrêté</span>' if retired else ""
+    for c in sorted(cards, key=lambda c: c.order):
+        li_cls = ' class="retired"' if c.retired else ""
+        a_cls = "card card--retired" if c.retired else "card"
+        flag = '<span class="retired-flag">Arrêté</span>' if c.retired else ""
         head = ('<span class="card-head">'
-                + f'<strong>{esc(c["title"])}</strong>'
-                + _producer_badge(c.get("producers"))
+                + f"<strong>{esc(c.title)}</strong>"
+                + _producer_badge(c.producers, up)
                 + "</span>")
         cloud = ('<span class="cloud-badge" title="Interrogeable à distance '
                  '(GeoParquet, FlatGeoBuf), sans tout télécharger">⚡ Cloud-native</span>'
-                 if c.get("cloud_native") else "")
-        summary = (f'<span class="summary">{esc(c["summary"])}</span>'
-                   if c["summary"] else "")
-        update = (f'<span class="update">Mise à jour&nbsp;: {esc(c["update"])}</span>'
-                  if c.get("update") else "")
-        items.append(f'<li{li_cls}><a class="{a_cls}" href="{esc(c["href"])}">'
+                 if c.cloud_native else "")
+        summary = (f'<span class="summary">{esc(c.summary)}</span>'
+                   if c.summary else "")
+        update = (f'<span class="update">Mise à jour&nbsp;: {esc(c.update)}</span>'
+                  if c.update else "")
+        href = esc(f"{prefix}{c.id}/")
+        items.append(f'<li{li_cls}><a class="{a_cls}" href="{href}">'
                      + flag + head + cloud + summary + update + "</a></li>")
     return f'<ul class="grid">{"".join(items)}</ul>'
 
@@ -973,7 +1006,8 @@ def _card_grid(cards: list[dict]) -> str:
 def home_body(sections: list[dict], *, site_title: str, intro: str,
               help_url: str, help_text: str = "", help_link_label: str = "") -> str:
     """Page d'accueil. `sections` : [{id, label, href, cards}], une par thème, dans
-    l'ordre. `intro` et le bloc d'aide sont omis s'ils sont vides."""
+    l'ordre ; les liens des cartes partent de `href`. `intro` et le bloc d'aide sont
+    omis s'ils sont vides."""
     out = [f"<h1>{esc(site_title)}</h1>"]
     if intro:
         out.append(f'<p class="lead">{esc(intro)}</p>')
@@ -987,7 +1021,7 @@ def home_body(sections: list[dict], *, site_title: str, intro: str,
         out.append(
             f'<section class="theme"><h2 id="{esc(sec["id"])}">'
             f'<a href="{esc(sec["href"])}">{esc(sec["label"])}</a></h2>'
-            f'{_card_grid(sec["cards"])}</section>')
+            f'{_card_grid(sec["cards"], prefix=sec["href"])}</section>')
     if help_text:
         link = (f' <a href="{esc(help_url)}">{esc(help_link_label)}</a>'
                 if help_link_label else "")
@@ -995,9 +1029,9 @@ def home_body(sections: list[dict], *, site_title: str, intro: str,
     return "".join(out)
 
 
-def theme_body(label: str, cards: list[dict]) -> str:
-    """Page d'un thème : ses produits en grille."""
-    return f"<h1>{esc(label)}</h1>{_card_grid(cards)}"
+def theme_body(label: str, cards: list[Card]) -> str:
+    """Page d'un thème, /<thème>/ : ses produits en grille."""
+    return f"<h1>{esc(label)}</h1>{_card_grid(cards, up='../')}"
 
 
 def unavailable_body(feed_url: str) -> str:

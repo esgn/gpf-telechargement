@@ -18,7 +18,7 @@ def check_drift(client: Client, catalogue: Catalogue) -> int:
     if resources is None:
         return 1
 
-    live = {resource_id(e): (e["title"] or resource_id(e)) for e in resources}
+    live = {resource_id(e): (e.title or resource_id(e)) for e in resources}
     # Les pages éditoriales n'ont pas de ressource dans l'API.
     editorial = {p.id for p in catalogue.products if p.page}
     known = {p.id for p in catalogue.products} - editorial
@@ -66,7 +66,7 @@ def _check_cloud_drift(client: Client, catalogue: Catalogue) -> None:
     _section("« cloud_native » déclaré(s) mais non résolu(s) (absent ou sans format cloud-native)",
              [f"{cn}  (produit « {declared[cn]} »)" for cn in broken])
     _section("ressource(s) chunk cloud-native non référencée(s) (accès direct possible à câbler)",
-             [f"{rid}  « {live[rid]['title'] or rid} »" for rid in unref])
+             [f"{rid}  « {live[rid].title or rid} »" for rid in unref])
     if not (broken or unref):
         log("  ✓ accès direct aligné avec le service chunk.")
 
