@@ -215,39 +215,21 @@ une nouvelle version - l'API de téléchargement ne fournit pas ces liens.
 
 ### Accès direct et tutoriels
 
-Un produit qui déclare `cloud_native` peut afficher un badge sur sa carte et un
-encart **« Accès direct pour l'analyse »** au-dessus de son arborescence. Le
-générateur y liste les couches GeoParquet et FlatGeoBuf, avec une URL à copier par
-format disponible. Les FlatGeoBuf livrés en archive ZIP portent la mention SOZip.
+Un produit qui déclare `cloud_native` reçoit un badge sur sa carte et, en haut de
+sa fiche, un encart **« Accès direct pour l'analyse »** qui liste ses couches
+GeoParquet et FlatGeoBuf avec l'URL de chaque fichier. Si le service `chunk` ne
+répond pas, badge et encart sont omis sans faire échouer le build.
 
-La dernière édition est choisie **par format**. `cloud_edition` permet de
-privilégier une édition donnée, par exemple lorsqu'une nouvelle livraison est
-encore incomplète. Si elle manque pour tous les formats retenus, le build signale
-le repli sur la plus récente. Une panne du service `chunk` ou un format
-inaccessible est signalé sans faire échouer la génération du site classique ;
-les accès indisponibles sont omis.
+Les tutoriels de l'encart sont dans [`tutos/`](tutos/), un fichier par produit
+nommé d'après son `id` dans le catalogue ([`tutos/BDTOPO.md`](tutos/BDTOPO.md), pas
+`BDTOPO_PQT`). Chaque section `##` devient un onglet, 4 au maximum.
 
-Les exemples sont rédigés dans [`tutos/`](tutos/), dans un fichier nommé d'après
-l'**id du produit classique** : [`tutos/BDTOPO.md`](tutos/BDTOPO.md) pour `BDTOPO`,
-et non `BDTOPO_PQT`. Le texte avant le premier titre `##` sert d'introduction ;
-chaque section `##` devient un onglet (au maximum **4**, les suivants sont tronqués
-avec un avertissement). Sans fichier de tutoriel, l'encart affiche seulement les
-informations et les couches. Les URL et millésimes des exemples restent à mettre
-à jour à la main, notamment lors d'un changement de `cloud_edition`.
-
-Après une première construction de la fiche avec son encart, une modification du
-tutoriel ou de l'édition peut être prévisualisée plus rapidement :
+Pour prévisualiser un tutoriel ou une `cloud_edition` sans re-crawler l'arbre :
 
 ```bash
-python3 build.py --only BDTOPO         # première construction avec l'encart cloud
-# Modifier tutos/BDTOPO.md ou cloud_edition dans catalogue.jsonc, puis :
-python3 build.py --cloud-only BDTOPO   # encart et style.css, sans parcourir l'arbre classique
+python3 build.py --only BDTOPO         # une fois, pour construire la fiche
+python3 build.py --cloud-only BDTOPO   # ensuite, après chaque modification
 ```
-
-`--cloud-only` interroge toujours le service `chunk`. Cette commande remplace
-l'encart entre ses marqueurs HTML et réécrit `style.css` ; elle ne régénère ni
-l'accueil, ni les pages de thème, ni les scripts du gabarit commun. Si la fiche
-ou ses marqueurs manquent, il faut la reconstruire avec `--only ID`.
 
 ### Pages éditoriales
 
@@ -257,7 +239,7 @@ pages MNT, MNS et MNH LiDAR HD. Le fichier Markdown fournit le contenu de la fic
 y compris son titre et ses liens ; le catalogue fournit sa carte et son thème.
 
 [`pages/confidentialite.md`](pages/confidentialite.md) fait exception : c'est la page
-« Confidentialité et mentions légales », publiée à `/confidentialite/` sans carte ni
+« Confidentialité et mentions légales », publiée sur `/confidentialite/` sans carte ni
 thème, et liée depuis le pied de page.
 
 Les pages et tutoriels utilisent le convertisseur de [`gpf/markdown.py`](gpf/markdown.py) :
@@ -273,7 +255,9 @@ le site chaque jour à **2 h, heure de Paris**, et sur déclenchement manuel. Il
 utilise Python 3.12 et suit ces étapes :
 
 1. Installer WireGuard, résoudre les IP de `data.geopf.fr` et monter un tunnel qui
-   route uniquement ces IP ; vérifier leur passage par le tunnel.
+   route uniquement ces IP ; vérifier leur passage par le tunnel. Le crawl sort
+   ainsi par l'IP du VPN plutôt que par une IP partagée des runners GitHub : beaucoup
+   moins de réponses 429, donc un build nettement plus rapide.
 2. Exécuter les tests, puis `--check` à titre informatif.
 3. Reconstruire le site avec `--fail-fast`, **8 workers** et **8 requêtes/s** par
    défaut. Les deux valeurs sont réglables au déclenchement manuel.
