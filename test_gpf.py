@@ -603,7 +603,7 @@ class TestCatalogue(unittest.TestCase):
             Product({"title": "sans id"})
 
     def test_real_catalogue_loads(self):
-        cat = load_catalogue("catalogue.json")
+        cat = load_catalogue("catalogue.jsonc")
         self.assertGreater(len(cat.included()), 0)
         # tout produit inclus se résout vers un thème connu ou « autres »
         labels = dict(cat.themes_in_display_order())
@@ -1358,7 +1358,7 @@ class TestServices(unittest.TestCase):
 
     def test_real_catalogue_cloud_native_declared(self):
         # le vrai catalogue déclare au moins un accès direct (BD TOPO, Contours IRIS…)
-        cat = load_catalogue("catalogue.json")
+        cat = load_catalogue("catalogue.jsonc")
         self.assertTrue(any(p.cloud_native for p in cat.products))
         self.assertEqual(cat.get("BDTOPO").cloud_native, "BDTOPO_PQT")
 
@@ -1376,7 +1376,7 @@ class TestPrivacyPage(unittest.TestCase):
 
     def test_footer_links_privacy_page(self):
         # le pied de page du catalogue pointe bien vers l'emplacement de la page
-        footer = load_catalogue("catalogue.json").site["footer"]
+        footer = load_catalogue("catalogue.jsonc").site["footer"]
         self.assertIn(f"](/{PRIVACY_SLUG}/)", footer)
 
 

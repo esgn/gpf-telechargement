@@ -1,4 +1,4 @@
-"""Chargement du catalogue éditorial (catalogue.json) et jointure avec le live.
+"""Chargement du catalogue éditorial (catalogue.jsonc) et jointure avec le live.
 
 L'API Géoplateforme ne fournit aucune métadonnée éditoriale (titre affichable,
 thème, description, lien de spécification) : tout cela est maintenu ici, dans un

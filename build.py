@@ -11,11 +11,6 @@ Stdlib uniquement (urllib + xml.etree). Aucune dépendance. Python ≥ 3.11.
     python build.py --check                  # dérive catalogue ↔ API (ne construit rien)
     python build.py --cloud-only BDTOPO      # régénère le seul encart cloud-native (sans re-crawl)
     python -m unittest                       # tests des fonctions pures (sans réseau)
-
-Prévisualisation locale (un serveur HTTP est requis, file:// ne résout pas les
-index.html de sous-dossiers) :
-
-    python3 -m http.server 8000 --directory site
 """
 
 from __future__ import annotations
@@ -37,7 +32,7 @@ from gpf.model import fmt_datetime, resource_id, slug
 from gpf.rules import uncurated_formats
 from gpf.validate import check_drift
 
-DEFAULT_CATALOGUE = "catalogue.json"
+DEFAULT_CATALOGUE = "catalogue.jsonc"
 DEFAULT_OUT = "site"
 ASSETS_DIR = "assets"        # copié tel quel vers <out>/assets (logos de producteurs…)
 PAGES_DIR = "pages"          # sources Markdown des pages éditoriales (converties, NON copiées)
@@ -531,7 +526,7 @@ def _parse_args(argv=None) -> argparse.Namespace:
     Les refus passent par p.error (usage sur stderr, sortie en code 2) : le parser
     reste donc local à cette fonction, qui ne rend que les options validées."""
     p = argparse.ArgumentParser(description="Générateur du site de téléchargement Géoplateforme.")
-    p.add_argument("--catalogue", default=DEFAULT_CATALOGUE, help="fichier catalogue (défaut : catalogue.json)")
+    p.add_argument("--catalogue", default=DEFAULT_CATALOGUE, help="fichier catalogue (défaut : catalogue.jsonc)")
     p.add_argument("--out", default=DEFAULT_OUT, help="dossier de sortie (défaut : site)")
     p.add_argument("--only", metavar="ID", help="ne construire que ce produit (test ; ne purge pas le reste)")
     p.add_argument("--only-theme", metavar="THEME", dest="only_theme",

@@ -1,5 +1,5 @@
 """Détection de dérive : compare le catalogue local au catalogue live de l'API,
-pour maintenir catalogue.json à jour quand l'IGN ajoute/retire des ressources."""
+pour maintenir catalogue.jsonc à jour quand l'IGN ajoute/retire des ressources."""
 
 from __future__ import annotations
 

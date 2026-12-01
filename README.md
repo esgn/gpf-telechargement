@@ -22,7 +22,7 @@ vers `data.geopf.fr`. C'est un index navigable, plus lisible que le service brut
 
 ## Comment ça marche
 
-Le générateur interroge deux services, configurés dans `catalogue.json` :
+Le générateur interroge deux services, configurés dans `catalogue.jsonc` :
 
 | Service | URL de base | Usage |
 |---|---|---|
@@ -46,7 +46,7 @@ sont, elles, générées à partir des fichiers Markdown de [`pages/`](pages/).
 
 **Point clé** : l'API ne fournit que peu de métadonnées éditoriales (pas de
 description courte, ni de thème, ni de lien vers les spécifications, etc.). Tout cela est
-maintenu dans [`catalogue.json`](catalogue.json) et joint au crawl via l'`id` de ressource.
+maintenu dans [`catalogue.jsonc`](catalogue.jsonc) et joint au crawl via l'`id` de ressource.
 
 Principaux aménagements du listing :
 
@@ -94,19 +94,19 @@ python3 -m http.server 8000 --directory site   # puis http://localhost:8000/
 | Option | Effet |
 |---|---|
 | `--out DIR` | Dossier de sortie (défaut `site`). |
-| `--catalogue FILE` | Fichier catalogue (défaut `catalogue.json`). |
+| `--catalogue FILE` | Fichier catalogue (défaut `catalogue.jsonc`). |
 | `--only ID` | Ne construire qu'un produit, sans purger les autres produits. |
 | `--only-theme THEME` | Ne construire qu'un thème, par `id`, sans purger les autres thèmes ; exclusif avec `--only`. |
 | `--check` | Rapport de dérive du catalogue avec les deux services, sans construire le site. |
 | `--cloud-only [ID]` | Régénérer l'encart cloud-native d'une fiche déjà construite, ou de toutes les fiches à accès direct si `ID` est omis ; exclusif avec `--only`, `--only-theme` et `--check`. |
 | `--requests-per-second N` | Débit global visé (défaut 10 ; plafonné à 10 par le client). |
 | `--workers N` | Nombre de requêtes de crawl en parallèle (défaut 8 ; au moins 1). |
-| `--fail-fast` | Arrêter le crawl au premier flux en erreur fatale ; par défaut, collecter toutes les erreurs avant d'échouer. |
+| `--fail-fast` | Arrêter le build dès qu'un flux de l'API reste inaccessible ou incomplet après les réessais. Sans cette option, le build va jusqu'au bout, liste tous les flux en échec, puis se termine en erreur. |
 | `--help` | Afficher l'aide de la commande. |
 
 Avec `--only` ou `--only-theme`, l'accueil, les pages de thème et les fichiers
 partagés sont régénérés à partir du catalogue complet. Sur un dossier de sortie
-neuf, la navigation peut donc pointer vers des fiches pas encore construites.
+neuf, la navigation peut donc pointer vers des fiches non encore construites.
 
 `--check` est un rapport informatif : les écarts trouvés ne provoquent pas un code
 de sortie d'échec. L'indisponibilité du catalogue du service principal renvoie
@@ -116,7 +116,7 @@ Le débit est partagé entre tous les workers. Le client gère la pagination, le
 réessais sur les erreurs transitoires et une pause commune sur les réponses HTTP
 429. Augmenter `--workers` ne relève pas le plafond de requêtes par seconde.
 
-## Gérer les produits - [`catalogue.json`](catalogue.json)
+## Gérer les produits - [`catalogue.jsonc`](catalogue.jsonc)
 
 Le catalogue est un JSON **tolérant les commentaires `//` et les virgules
 finales** (pour rester éditable à la main). Cinq blocs :
@@ -158,7 +158,7 @@ donner son `base_url` ; ce sont les URL du tableau « Comment ça marche ».
 | `specs`    | -      | Liste de `{ "label", "url", "type" }` : liens de spécification. `type` (optionnel) choisit l'emoji de la ligne : `contenu` 📄, `livraison` 📦, `fiche` 📋, `guide` 📖, `tutoriel` 🧪, `interface` 🖱️, `carte` 🗺️, `explorateur` 🧭. Type absent → 📄 ; type inconnu → 📄 + avertissement au build.                                       |
 | `include`  | -      | `false` pour masquer un produit sans le supprimer (défaut `true`).                                                                                                                                                                                                                                                      |
 | `retired`  | -      | `true` pour un **produit arrêté** (plus maintenu, souvent remplacé) : reste publié et affiché en ligne, mais sa carte est ambrée avec un badge « Arrêté » et sa fiche porte un bandeau. Défaut `false`. À ne pas confondre avec les **archives** (données anciennes toujours utiles), qui restent des produits normaux. |
-| `order`    | -      | Ordre d'affichage intra-thème, croissant (défaut 100). À `order` égal, l'**ordre du catalogue** est conservé (tri stable) : sans `order` explicite, les produits s'affichent donc dans leur ordre de déclaration dans `catalogue.json`.                                                                                 |
+| `order`    | -      | Ordre d'affichage intra-thème, croissant (défaut 100). À `order` égal, l'**ordre du catalogue** est conservé (tri stable) : sans `order` explicite, les produits s'affichent donc dans leur ordre de déclaration dans `catalogue.jsonc`.                                                                                 |
 | `page`     | -      | Nom d'un fichier Markdown dans [`pages/`](pages/) (ex. `mnt-lidarhd.md`). Si renseigné, l'entrée est une **page éditoriale** (contenu rédigé, non crawlé) au lieu d'un produit de l'API : sa fiche est générée depuis ce Markdown, et `--check` l'ignore.                                                               |
 | `cloud_native` | - | Identifiant de la ressource du service `chunk`, par exemple `BDTOPO_PQT` pour `BDTOPO`. Active la recherche de couches pour l'encart d'accès direct et le badge associé. |
 | `cloud_edition` | - | Date ISO d'une édition à privilégier pour l'accès direct. Vide → dernière édition disponible par format ; si l'édition demandée manque pour un format, repli sur sa plus récente. |
@@ -240,7 +240,7 @@ tutoriel ou de l'édition peut être prévisualisée plus rapidement :
 
 ```bash
 python3 build.py --only BDTOPO         # première construction avec l'encart cloud
-# Modifier tutos/BDTOPO.md ou cloud_edition dans catalogue.json, puis :
+# Modifier tutos/BDTOPO.md ou cloud_edition dans catalogue.jsonc, puis :
 python3 build.py --cloud-only BDTOPO   # encart et style.css, sans parcourir l'arbre classique
 ```
 
@@ -294,7 +294,7 @@ ignoré par Git).
 
 ```
 build.py            CLI + orchestration (crawl, pages, encarts cloud, assets)
-catalogue.json      métadonnées éditoriales des produits (éditées à la main)
+catalogue.jsonc     métadonnées éditoriales des produits (éditées à la main)
 RULES.md            règles d'affichage appliquées à tous les produits (doc lisible)
 assets/             statiques copiés tels quels vers site/assets (logos producteurs…)
 pages/              sources Markdown des pages éditoriales et de confidentialité (converties)
