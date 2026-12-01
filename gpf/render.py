@@ -1,13 +1,8 @@
-"""Rendu HTML : squelette de page (string.Template) + CSS sobre, responsive et
-compatible mode sombre, servi via une feuille partagée « style.css » (écrite une
-fois par write_stylesheet, référencée en relatif par chaque page → mise en cache
-par le navigateur). Aucune dépendance externe : le CSS est servi par le site
-lui-même. Seul JS = le toggle de thème, inline (minime, et l'anti-flash DOIT rester
-dans <head>).
+"""Rendu HTML : gabarit de page, feuille de style partagée (style.css) et fragments
+(tables, fiche produit, encart cloud-native, cartes).
 
-string.Template (`$var`) est utilisé pour le squelette de page : substitution
-simple par nom, et robuste si le corps HTML contient des `{}` (contrairement à un
-f-string / str.format qui les interpréteraient)."""
+Le gabarit utilise string.Template, que les accolades d'un corps HTML ne gênent
+pas, contrairement à str.format."""
 
 from __future__ import annotations
 
@@ -19,8 +14,7 @@ from .api import log
 from .model import fmt_date, human_size
 
 # --------------------------------------------------------------------------- #
-# CSS — une seule constante, écrite dans style.css (write_stylesheet) et référencée
-# en relatif par chaque page. Source unique de vérité pour tout le style du site.
+# Tout le style du site, écrit dans style.css par write_stylesheet.
 # --------------------------------------------------------------------------- #
 
 CSS = """
@@ -498,15 +492,12 @@ footer .gc-optout:focus-visible { outline:2px solid var(--accent); outline-offse
 }
 """
 
-# Script anti-flash : posé dans <head>, il applique le thème mémorisé AVANT le
-# rendu du corps (sinon un « flash » de thème apparaîtrait). Sans choix mémorisé,
-# on ne pose rien et le CSS suit prefers-color-scheme (préférence OS).
+# Dans <head> : applique le thème mémorisé avant l'affichage, pour éviter un flash.
+# Sans choix mémorisé, le CSS suit la préférence du système.
 _THEME_INIT = ("<script>try{var t=localStorage.getItem('theme');"
                "if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>")
 
-# Bouton + bascule. Au clic : calcule le thème courant effectif (data-theme, sinon
-# la préférence OS), bascule vers l'autre, l'applique et le mémorise. Seul JS de la
-# page, inline, sans dépendance.
+# Bouton qui bascule entre thème clair et sombre, et mémorise le choix.
 _THEME_TOGGLE = (
     '<button id="theme-toggle" type="button" aria-label="Basculer le thème clair/sombre"'
     ' title="Basculer le thème clair/sombre"></button>'
@@ -517,15 +508,9 @@ _THEME_TOGGLE = (
     "next=cur==='dark'?'light':'dark';"
     "r.dataset.theme=next;try{localStorage.setItem('theme',next);}catch(e){}});})();</script>")
 
-# Bouton « Copier » ajouté en haut à droite de chaque bloc de code au chargement.
-# Amélioration progressive : sans JS, le code reste sélectionnable, simplement sans
-# bouton. Le <pre> est enveloppé d'un .code-wrap positionné (le bouton reste fixé au
-# coin même quand le code défile) ; le bouton copie le texte brut du <code> (les spans
-# de coloration sont ignorés par textContent). Repli execCommand si clipboard absent.
-# Expose aussi window.__gpfCopy(txt, onDone) : le helper de copie PARTAGÉ, réutilisé par
-# les boutons « Copier » de l'encart cloud-native (cf. _CLOUD_COPY_JS). Injecté sur CHAQUE
-# page via _PAGE, il est donc toujours défini au moment d'un clic (les listeners ne
-# l'appellent qu'au clic, bien après le parse de tous les scripts).
+# Ajoute un bouton « Copier » à chaque bloc de code. Définit aussi
+# window.__gpfCopy(txt, onDone), la copie presse-papiers partagée avec l'encart
+# cloud-native (_CLOUD_COPY_JS) ; présent sur chaque page, il existe toujours au clic.
 _CODE_COPY_JS = (
     "<script>(function(){"
     "window.__gpfCopy=function(txt,onDone){"
@@ -583,8 +568,7 @@ def esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
-# Logo GitHub officiel (mark-github d'Octicons, monochrome), en currentColor pour
-# suivre la couleur du lien. aria-hidden : décorative, le lien porte l'aria-label.
+# Logo GitHub (Octicons), de la couleur du lien ; c'est le lien qui porte l'aria-label.
 _GITHUB_ICON = (
     '<svg viewBox="0 0 16 16" width="1.4em" height="1.4em" fill="currentColor"'
     ' aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59'
@@ -598,8 +582,8 @@ _GITHUB_ICON = (
 
 
 def render_repo_link(repo_url: str) -> str:
-    """Icône GitHub menant au dépôt du code, posée en haut à droite de chaque page, à
-    gauche du bouton de thème. `repo_url` vide : pas d'icône."""
+    """Icône GitHub vers le dépôt, en haut à droite de chaque page ; rien si
+    `repo_url` est vide."""
     if not repo_url:
         return ""
     return (f'<a class="repo-link" href="{esc(repo_url)}" target="_blank"'
@@ -607,11 +591,9 @@ def render_repo_link(repo_url: str) -> str:
             f' title="Code source sur GitHub">{_GITHUB_ICON}</a>')
 
 
-# Refus du comptage : bouton « Ne plus compter mes visites » ajouté au pied de page.
-# count.js n'envoie rien quand la clé locale « skipgc » vaut « t » (mécanisme de
-# GoatCounter) ; le bouton pose ou retire cette clé, pour ce seul navigateur. Le script
-# s'exécute en fin de page, quand le <footer> existe déjà. Sans stockage local
-# utilisable, pas de bouton : le refus ne pourrait pas être retenu.
+# Bouton de refus du comptage dans le pied de page. GoatCounter n'envoie rien quand
+# la clé locale « skipgc » vaut « t » ; le bouton pose ou retire cette clé. Sans
+# stockage local, pas de bouton : le refus ne pourrait pas être retenu.
 _GOATCOUNTER_OPTOUT_JS = (
     "<script>(function(){var f=document.querySelector('footer'),k='skipgc';"
     "try{localStorage.getItem(k);}catch(e){return;}"
@@ -624,10 +606,8 @@ _GOATCOUNTER_OPTOUT_JS = (
 
 
 def render_goatcounter(host: str) -> str:
-    """Comptage d'audience GoatCounter (sans cookie), en fin de chaque page : bouton de
-    refus dans le pied de page (_GOATCOUNTER_OPTOUT_JS), puis extrait officiel pour une
-    instance `host` qui reçoit les visites sur /count et sert le script /count.js.
-    `host` vide : ni comptage, ni bouton."""
+    """Comptage GoatCounter de l'instance `host`, avec son bouton de refus ; rien si
+    `host` est vide."""
     if not host:
         return ""
     h = esc(host)
@@ -637,21 +617,16 @@ def render_goatcounter(host: str) -> str:
 
 
 def render_footer(footer_md: str, generated: str) -> str:
-    """Assemble le <footer> : « Généré le <date>. » (préfixe automatique) suivi du
-    texte de pied de page rédigé en Markdown (converti en HTML). `generated` est une
-    date déjà formatée ; elle est échappée, le Markdown est converti (texte échappé en
-    interne). Renvoie le bloc <footer>…</footer>."""
+    """Bloc <footer> : « Généré le <generated>. » puis le texte Markdown du pied de
+    page."""
     prefix = f"Généré le {esc(generated)}. " if generated else ""
     return f"<footer>{prefix}{md_to_html_inline(footer_md)}</footer>"
 
 
 def md_to_html_inline(md: str) -> str:
-    """Footer sur une seule ligne logique : on convertit le Markdown puis on retire
-    l'enrobage <p> (un footer n'est pas un article), en gardant le balisage inline
-    (liens, gras…). Import local pour éviter un cycle d'import au chargement."""
+    """Markdown converti en HTML, sans le <p> englobant s'il n'y a qu'un paragraphe."""
     from .markdown import to_html
     html_out = to_html(md).strip()
-    # Footer court = un seul paragraphe : on déballe le <p>…</p> englobant.
     if html_out.startswith("<p>") and html_out.endswith("</p>") and html_out.count("<p>") == 1:
         html_out = html_out[3:-4]
     return html_out
@@ -663,21 +638,15 @@ FAVICON = "favicon.svg"    # icône SVG servie à la racine du site
 
 
 def write_stylesheet(out_dir: str) -> None:
-    """Écrit la feuille de style partagée (une seule fois) à la racine du site.
-    Les pages la référencent en relatif — voir write_page. Le CSS reste défini une
-    seule fois dans la constante CSS ; on l'externalise ici pour que le navigateur le
-    mette en cache au lieu de le recharger inline sur chaque page (gain net sur un
-    site de milliers de pages). Toujours servi par le site lui-même : aucune
-    dépendance externe."""
+    """Écrit style.css à la racine du site : un fichier unique que le navigateur met
+    en cache, plutôt qu'un CSS répété dans des milliers de pages."""
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, STYLESHEET), "w", encoding="utf-8") as f:
         f.write(CSS)
 
 
-# robots.txt : les moteurs classiques restent AUTORISÉS à crawler, pour qu'ils lisent
-# le « <meta name=robots content=noindex> » posé sur chaque page (c'est lui qui garantit
-# la non-indexation). Les crawlers d'IA / d'entraînement, eux, ne désindexent rien : on
-# les bloque explicitement — respect volontaire, sans effet sur les bots impolis.
+# Les moteurs de recherche restent autorisés, pour lire le « noindex » de chaque page
+# qui empêche l'indexation. Les robots d'IA sont bloqués, s'ils respectent le fichier.
 _ROBOTS_TXT = """\
 # Crawlers d'IA / entraînement (respect volontaire)
 User-agent: GPTBot
@@ -700,16 +669,13 @@ Disallow:
 
 
 def write_robots(out_dir: str) -> None:
-    """Écrit robots.txt à la racine du site (une seule fois). Voir _ROBOTS_TXT pour la
-    stratégie : moteurs autorisés (pour qu'ils voient le noindex), bots IA bloqués."""
+    """Écrit robots.txt à la racine du site."""
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, ROBOTS), "w", encoding="utf-8") as f:
         f.write(_ROBOTS_TXT)
 
 
-# Favicon SVG (servie une fois à la racine, référencée en relatif par chaque page).
-# Tuile bleue (accent du site) + flèche de téléchargement blanche : sens direct (c'est
-# un index de téléchargement), autonome, lisible en 16 px, neutre (pas le logo IGN).
+# Favicon : flèche de téléchargement blanche sur la couleur d'accent du site.
 _FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <rect width="32" height="32" rx="7" fill="#0b57d0"/>
   <g fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
@@ -731,10 +697,8 @@ def write_favicon(out_dir: str) -> None:
 def write_page(fs_dir: str, title: str, body: str, *, crumbs: str,
                footer: str, out_dir: str, repo_link: str = "",
                analytics: str = "") -> None:
-    """Écrit une page. `out_dir` est la racine du site : il sert à calculer le chemin
-    relatif vers la feuille de style partagée (profondeur = nb de dossiers entre la
-    page et la racine). `repo_link` : icône GitHub pré-rendue (render_repo_link).
-    `analytics` : script de comptage pré-rendu (render_goatcounter)."""
+    """Écrit `fs_dir`/index.html. `out_dir`, racine du site, sert aux chemins
+    relatifs vers style.css et la favicon."""
     os.makedirs(fs_dir, exist_ok=True)
     rel = os.path.relpath(fs_dir, out_dir)     # "." à la racine, "a/b" en profondeur
     depth = 0 if rel == os.curdir else len(rel.split(os.sep))
@@ -750,9 +714,8 @@ def write_page(fs_dir: str, title: str, body: str, *, crumbs: str,
 
 
 def breadcrumb(crumbs: list[tuple[str, int]]) -> str:
-    """crumbs : [(label, up)] où `up` = nombre de dossiers à remonter depuis la page
-    courante pour atteindre ce crumb (0 = page courante, non cliquable). Les chemins
-    relatifs sont ainsi corrects à toute profondeur."""
+    """Fil d'Ariane. `crumbs` : [(libellé, crans à remonter)], 0 pour la page
+    courante, non cliquable."""
     parts = []
     for label, up in crumbs:
         if up > 0:
@@ -763,11 +726,9 @@ def breadcrumb(crumbs: list[tuple[str, int]]) -> str:
 
 
 def listing_table(rows: list[dict]) -> str:
-    """rows : dicts {name, href, is_dir, date, size, md5}. Le tri éventuel est fait
-    en amont. Rendu en tableau sur écran large ; sous 768px, le CSS délinéarise les
-    lignes en « cartes empilées » (nom pleine largeur, méta condensée, MD5 masqué).
-    Les data-label des cellules date/taille servent à ce mode carte (réétiquetage via
-    CSS pour recréer les libellés de colonne) et sont inertes sur desktop."""
+    """Table de fichiers et dossiers. `rows` : {name, href, is_dir, date, size, md5},
+    déjà triés. Les data-label servent d'en-têtes de colonne sur mobile, où le CSS
+    empile les lignes."""
     trs = []
     for r in rows:
         cls = ' class="dir"' if r["is_dir"] else ""
@@ -786,19 +747,9 @@ def listing_table(rows: list[dict]) -> str:
 
 
 def nav_table(rows: list[dict]) -> str:
-    """Listing de NAVIGATION : les niveaux de groupement (zone, date, radiométrie).
-    Chaque ligne est un sous-dossier décrit non par la taille/MD5 d'un fichier —
-    absents à ces niveaux — mais par les FORMATS disponibles en dessous et la TAILLE
-    agrégée de ses fichiers (déjà connues du crawl, cf. crawl._group_formats /
-    _group_bytes). Objet distinct de listing_table : on ne liste pas des fichiers à
-    télécharger mais des dossiers où descendre.
-
-    rows : dicts {name, href, date (str|None), formats (list[str]|None), size (int|None)}.
-    Les colonnes « Modifié le », « Formats disponibles » et « Taille » n'apparaissent
-    que si au moins une ligne les renseigne : ainsi la page de format (où la ligne EST
-    le format) n'affiche pas de colonne formats redondante, et les pages zone/date (sans
-    date) restent à trois colonnes. Réutilise table.listing — mêmes styles et même
-    bascule « cartes empilées » sous 768px, via les data-label des cellules."""
+    """Table de dossiers de navigation, décrits par leurs formats et leur taille
+    totale. `rows` : {name, href, date, formats, size}. Une colonne n'apparaît que si
+    au moins une ligne la renseigne."""
     show_date = any(r.get("date") for r in rows)
     show_formats = any(r.get("formats") for r in rows)
     show_size = any(r.get("size") is not None for r in rows)
@@ -828,9 +779,7 @@ def nav_table(rows: list[dict]) -> str:
         f'<tbody>{"".join(trs)}</tbody></table></div>')
 
 
-# Emoji préfixant chaque lien de spécification, choisi par le champ « type » de la
-# spec (déclaré dans le catalogue). Type absent → document par défaut 📄 ; type
-# inconnu → 📄 aussi, mais signalé au build (typo probable).
+# Emoji de chaque lien de spécification, selon son champ « type » dans le catalogue.
 SPEC_ICONS = {
     "contenu": "📄",      # descriptif de contenu
     "livraison": "📦",    # descriptif de livraison
@@ -845,8 +794,8 @@ _SPEC_ICON_DEFAULT = "📄"
 
 
 def _spec_icon(spec: dict) -> str:
-    """Emoji d'une spec d'après son champ « type ». Type vide → défaut 📄 (silencieux).
-    Type renseigné mais inconnu → défaut 📄 + avertissement (typo probable)."""
+    """Emoji d'une spec ; celui par défaut si le type est vide, ou inconnu (signalé,
+    probablement une faute de frappe)."""
     t = spec.get("type") or ""
     if not t:
         return _SPEC_ICON_DEFAULT
@@ -857,11 +806,8 @@ def _spec_icon(spec: dict) -> str:
 
 
 def product_header(product) -> str:
-    """En-tête d'une fiche produit : titre, éventuel bandeau « produit arrêté »,
-    résumé, liens de spécification. Un produit arrêté reste publié et listé dans la
-    grille ; le bandeau double le badge « Arrêté » de sa carte et lève toute ambiguïté
-    sur son statut (le motif — remplacement, etc. — est repris du champ `update` s'il
-    est renseigné)."""
+    """En-tête d'une fiche produit : titre, bandeau si le produit est arrêté (motif
+    repris du champ `update`), résumé, liens de spécification."""
     out = [f"<h1>{esc(product.title or product.id)}</h1>"]
     if getattr(product, "retired", False):
         motif = f" — {esc(product.update)}" if product.update else ""
@@ -880,13 +826,8 @@ def product_header(product) -> str:
     return "".join(out)
 
 
-# Copie presse-papiers des boutons « Copier » de l'encart cloud-native, par
-# délégation d'événement (un seul écouteur pour tous les boutons). Inline, sans
-# dépendance ; posé avec l'encart, donc seulement sur les fiches concernées.
-# Copie de l'URL d'un fichier via le helper PARTAGÉ window.__gpfCopy (défini par
-# _CODE_COPY_JS, présent sur chaque page) : on ne duplique plus la logique presse-papiers.
-# Délégation sur .cloud-copy ; preventDefault pour que le clic copie au lieu de suivre le
-# <a href> (qui, lui, sert l'aperçu de l'URL dans la barre d'état au survol).
+# Boutons « Copier » de l'encart : un seul écouteur pour tous, via window.__gpfCopy.
+# Le clic copie l'URL au lieu de suivre le lien, qui sert à l'afficher au survol.
 _CLOUD_COPY_JS = (
     "<script>document.addEventListener('click',function(e){"
     "var b=e.target.closest('.cloud-copy');if(!b)return;e.preventDefault();"
@@ -896,19 +837,14 @@ _CLOUD_COPY_JS = (
     "});</script>")
 
 
-# Nombre maximal d'onglets de tuto affichables : l'énumération CSS nth-of-type est figée
-# à ce nombre (cf. bloc « .cloud-tab-radio:nth-of-type(…) »). Au-delà, _cloud_tabs tronque
-# (build._cloud_block avertit) plutôt que de rendre un onglet au panneau invisible.
+# Le CSS des onglets (.cloud-tab-radio:nth-of-type) n'en prévoit que ce nombre.
 MAX_CLOUD_TABS = 4
 
 
 def _cloud_tabs(intro: str, tabs: list[tuple[str, str]] | None) -> str:
-    """Onglets de tutos, 100% CSS : radios cachés (le 1er coché) + labels servant de
-    boutons, puis un panneau par onglet (affiché via le sélecteur CSS sur :checked).
-    `tabs` : [(libellé, HTML du panneau)] (cf. gpf.markdown.split_sections) ; `intro` :
-    HTML d'intro optionnel au-dessus. Renvoie « » s'il n'y a aucun onglet. Le libellé est
-    échappé ; les corps sont déjà du HTML sûr (issus de to_html). Tronqué à MAX_CLOUD_TABS
-    onglets (garde-fou : le CSS ne sait afficher que les MAX_CLOUD_TABS premiers)."""
+    """Tutos en onglets sans JS (boutons radio cachés et :checked), repliés dans un
+    <details>. `tabs` : [(libellé, HTML)] de split_sections, tronqué à
+    MAX_CLOUD_TABS. "" s'il n'y a aucun onglet."""
     if not tabs:
         return ""
     tabs = tabs[:MAX_CLOUD_TABS]
@@ -923,9 +859,6 @@ def _cloud_tabs(intro: str, tabs: list[tuple[str, str]] | None) -> str:
     intro_html = f'<div class="cloud-tuto-intro">{intro}</div>' if intro else ""
     tabs_html = ('<div class="cloud-tabs">' + "".join(controls)
                  + '<div class="cloud-tab-panels">' + "".join(panels) + "</div></div>")
-    # Repliable (replié par défaut), au même niveau que « Couches disponibles ». Les
-    # onglets CSS restent internes à .cloud-tabs : le <details> ne perturbe pas leurs
-    # sélecteurs (~ / :checked entre frères de .cloud-tabs).
     return ('<details class="cloud-tuto"><summary>Comment interroger ces couches&nbsp;?'
             '</summary><div class="cloud-tuto-body">' + intro_html + tabs_html
             + "</div></details>")
@@ -933,28 +866,16 @@ def _cloud_tabs(intro: str, tabs: list[tuple[str, str]] | None) -> str:
 
 def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
                 tuto_tabs: list[tuple[str, str]] | None = None) -> str:
-    """Encart « accès direct pour l'analyse » d'une fiche produit : replié par défaut
-    (<details>), inséré en HAUT de fiche (au-dessus de l'arbre de téléchargement, qui
-    reste inchangé). Annonce les formats cloud-native (GeoParquet, FlatGeoBuf), montre
-    les tutos en onglets, puis déplie la liste des couches avec, par format, un <a href>
-    stylé en bouton dont le clic COPIE l'URL du fichier au lieu de la suivre : le href
-    alimente l'aperçu natif de l'URL dans la barre d'état du navigateur au survol, mais
-    ces fichiers pèsent souvent plusieurs Gio et se copient pour être interrogés à
-    distance, pas cliqués. `layers` : structure de
-    cloud.fetch_product_layers. `help_url` : lien optionnel vers des tutoriels externes.
-    `tuto_intro`/`tuto_tabs` : tutos (tutos/<produit>.md découpé par
-    gpf.markdown.split_sections), rendus en ONGLETS CSS au-dessus des couches ; omis si
-    `tuto_tabs` est vide. Renvoie « » si `layers` est vide (rien à montrer)."""
+    """Encart « Accès direct pour l'analyse », replié, en haut de la fiche : formats,
+    tutos en onglets, puis table des couches avec un bouton « Copier » par format (ces
+    fichiers de plusieurs Gio s'interrogent à distance, on ne les télécharge pas).
+    `layers` : résultat de cloud.fetch_product_layers ; "" s'il est vide."""
     if not layers or not layers.get("formats") or not layers.get("couches"):
         return ""
-    # (clé, libellé affiché) par format. Le libellé nu (f["label"]) reste la CLÉ de
-    # c["urls"] ; l'affiché reçoit « (SOZip) » quand le format est livré en archive
-    # seek-optimized (FlatGeoBuf zippé, cf. cloud.fetch_product_layers), pour le
-    # distinguer d'un FlatGeoBuf brut sans allonger l'URL ni changer la clé.
+    # (clé de c["urls"], libellé affiché, suffixé « (SOZip) » pour un format zippé).
     labels = [(f["label"], f'{f["label"]} (SOZip)' if f.get("sozip") else f["label"])
               for f in layers["formats"]]
 
-    # Ligne méta : formats · emprise (si uniforme) · un fichier par couche · édition.
     meta = [", ".join(esc(disp) for _, disp in labels)]
     if layers.get("zone_label"):
         meta.append(esc(layers["zone_label"]))
@@ -962,9 +883,7 @@ def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
     if layers.get("edition"):
         meta.append("dernière édition " + esc(layers["edition"]))
 
-    # Tableau couches × formats. Chaque cellule de format : bouton « Copier » (data-url)
-    # ou « — » si la couche n'existe pas dans ce format. data-label = format : sert de
-    # libellé de colonne en mode « cartes » (mobile), où l'en-tête est masqué.
+    # Une ligne par couche, une colonne par format (un tiret si la couche y manque).
     head = "<th>Couche</th>" + "".join(f"<th>{esc(disp)}</th>" for _, disp in labels)
     trs = []
     for c in layers["couches"]:
@@ -982,8 +901,6 @@ def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
     table = ('<div class="scroll"><table class="listing cloud-layers">'
              f'<thead><tr>{head}</tr></thead><tbody>{"".join(trs)}</tbody></table></div>')
 
-    # « Comment s'en servir » : phrase courte (braces littérales → PAS d'f-string) +
-    # lien optionnel vers les tutoriels (le « super tuto » vit hors de la fiche).
     how = ('<p class="cloud-how">Interrogez la donnée à distance avec DuckDB, GDAL '
            "ou Pyarrow : seuls les objets que vous filtrez (par emprise ou par attribut) "
            "sont rapatriés, jamais le fichier entier. "
@@ -1014,10 +931,8 @@ def cloud_block(layers: dict, *, help_url: str = "", tuto_intro: str = "",
 
 
 def _producer_badge(producers: list[dict] | None) -> str:
-    """Badge producteur(s) d'une carte : pour chaque producteur, son logo (<img>)
-    s'il en a un, sinon son nom en texte. Plusieurs producteurs (coédition) sont
-    juxtaposés dans l'ordre déclaré. Vide si la carte n'en a aucun. Chaque
-    `producer` = {name, logo}, logo déjà résolu en chemin relatif (ou vide)."""
+    """Badge des producteurs d'une carte : le logo de chacun, ou son nom s'il n'en a
+    pas. `producers` : [{name, logo}], logo en chemin relatif."""
     if not producers:
         return ""
     parts = []
@@ -1031,11 +946,8 @@ def _producer_badge(producers: list[dict] | None) -> str:
 
 
 def _card_grid(cards: list[dict]) -> str:
-    """Grille <ul.grid> de cartes produit
-    {href, title, summary, update, retired, producers}. Un badge « Arrêté » et un
-    fond distinct signalent les produits arrêtés (`retired`) ; leur <li> porte la
-    classe `retired`. Puis en-tête flex (titre + badge producteur(s)), résumé, et
-    ligne méta « Mise à jour »."""
+    """Grille de cartes produit {href, title, summary, update, retired,
+    cloud_native, producers}."""
     items = []
     for c in cards:
         retired = c.get("retired", False)
@@ -1046,10 +958,6 @@ def _card_grid(cards: list[dict]) -> str:
                 + f'<strong>{esc(c["title"])}</strong>'
                 + _producer_badge(c.get("producers"))
                 + "</span>")
-        # Badge « Cloud-native » : produit interrogeable à distance (cf. cloud_block).
-        # Nomme la CAPACITÉ, pas un format (GeoParquet/FlatGeoBuf), pour ne pas en
-        # privilégier un. Posé sous l'en-tête, avant le résumé. `title` = infobulle
-        # native au survol (courte explication, sans JS).
         cloud = ('<span class="cloud-badge" title="Interrogeable à distance '
                  '(GeoParquet, FlatGeoBuf), sans tout télécharger">⚡ Cloud-native</span>'
                  if c.get("cloud_native") else "")
@@ -1064,16 +972,13 @@ def _card_grid(cards: list[dict]) -> str:
 
 def home_body(sections: list[dict], *, site_title: str, intro: str,
               help_url: str, help_text: str = "", help_link_label: str = "") -> str:
-    """sections : [{id, label, href, cards:[{href, title, summary}]}] déjà ordonnées.
-    Le titre de chaque thème renvoie vers sa page (`href`). `intro` est le chapô
-    éditorial de l'accueil (texte, échappé ici) ; omis s'il est vide. Le bloc d'aide
-    (`help_text` + lien `help_link_label` → `help_url`) est omis si `help_text` est
-    vide."""
+    """Page d'accueil. `sections` : [{id, label, href, cards}], une par thème, dans
+    l'ordre. `intro` et le bloc d'aide sont omis s'ils sont vides."""
     out = [f"<h1>{esc(site_title)}</h1>"]
     if intro:
         out.append(f'<p class="lead">{esc(intro)}</p>')
-    # Sommaire de thèmes : liens #ancre vers chaque section de CETTE page (les <h2>
-    # portent déjà l'id du thème). Distinct du titre de section, qui mène à la page thème.
+    # Sommaire : ancres vers les sections de cette page (le titre de section, lui,
+    # mène à la page du thème).
     if len(sections) > 1:
         links = "".join(f'<a href="#{esc(sec["id"])}">{esc(sec["label"])}</a>'
                          for sec in sections)
@@ -1091,7 +996,7 @@ def home_body(sections: list[dict], *, site_title: str, intro: str,
 
 
 def theme_body(label: str, cards: list[dict]) -> str:
-    """Page d'un thème : ses produits en grille (utile en arrivée par URL directe)."""
+    """Page d'un thème : ses produits en grille."""
     return f"<h1>{esc(label)}</h1>{_card_grid(cards)}"
 
 

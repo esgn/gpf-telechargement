@@ -1,22 +1,11 @@
-"""Mini-convertisseur Markdown → HTML, volontairement minimal et sans dépendance.
+"""Convertisseur Markdown minimal, sans dépendance, pour les pages éditoriales et
+les tutoriels.
 
-Ne vise PAS la conformité CommonMark : juste le sous-ensemble utile pour rédiger
-des pages éditoriales de produit. Couvre :
-  - titres         # / ## / ###            → <h1>/<h2>/<h3>
-  - séparateur     ---                      → <hr>
-  - listes         lignes « - » / « * »     → <ul><li>
-  - paragraphes    blocs de texte           → <p>
-  - retour forcé   deux espaces en fin de
-                   ligne d'un paragraphe    → <br>
-  - inline         **gras**, *italique*,
-                   `code`, [texte](url)     → <strong>/<em>/<code>/<a>
-  - bloc de code   ```…``` (clôturé)         → <pre><code> (rendu verbatim)
-
-Hors périmètre (assumé) : tableaux, listes numérotées ou imbriquées, images, HTML
-brut, blockquotes. Tout le texte est échappé (html.escape) AVANT d'insérer le
-balisage, donc une page Markdown ne peut pas injecter de HTML.
-Les liens externes (http/https) ouvrent dans un nouvel onglet (rel=noopener), comme
-le reste du site.
+Pris en charge : titres # à ###, séparateur ---, listes « - » ou « * »,
+paragraphes, retour forcé (deux espaces en fin de ligne), **gras**, *italique*,
+`code`, [liens](url) et blocs de code ```. Le texte est échappé avant tout
+balisage : une page ne peut pas injecter de HTML. Les liens http(s) s'ouvrent dans
+un nouvel onglet.
 """
 
 from __future__ import annotations
@@ -24,30 +13,24 @@ from __future__ import annotations
 import html
 import re
 
-# Inline, appliqués sur du texte DÉJÀ échappé. Le contenu des spans `code` doit
-# rester littéral : appliquer les regex en séquence ne suffit PAS (les passes
-# gras/italique/lien re-parcourent la chaîne entière, code compris). On extrait donc
-# d'abord le code sous forme de marqueurs, puis on le restaure à la fin (cf. _inline).
+# Motifs inline, appliqués à du texte déjà échappé (cf. _inline pour le code).
 _CODE = re.compile(r"`([^`]+)`")
 _LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 _BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
-# Marqueur temporaire d'un span code : \x00 ne peut apparaître dans le texte source
-# (déjà passé par html.escape) ni être produit par les autres regex → sûr.
+# Marqueur d'un span code mis de côté ; \x00 ne peut pas figurer dans le texte.
 _CODE_MARK = re.compile("\x00(\\d+)\x00")
 
 
 def _link_sub(m: re.Match) -> str:
     text, url = m.group(1), m.group(2)
-    # url est déjà échappé (esc en amont) ; les liens externes s'ouvrent à côté.
     ext = ' target="_blank" rel="noopener"' if url.startswith(("http://", "https://")) else ""
     return f'<a href="{url}"{ext}>{text}</a>'
 
 
 def _inline(text: str) -> str:
-    """Applique le balisage inline à un fragment de texte déjà échappé HTML. Le
-    contenu des spans `code` est mis de côté avant les autres passes puis restauré
-    tel quel, pour qu'un `*`, `**` ou `[...]()` à l'intérieur ne soit pas réinterprété."""
+    """Balisage inline d'un texte déjà échappé. Les spans `code` sont mis de côté
+    puis restaurés, pour que leur contenu ne soit pas réinterprété."""
     codes: list[str] = []
 
     def _stash(m: re.Match) -> str:
@@ -61,50 +44,42 @@ def _inline(text: str) -> str:
     return _CODE_MARK.sub(lambda m: f"<code>{codes[int(m.group(1))]}</code>", text)
 
 
-# Ligne de commentaire d'un bloc de code : début « # » (Python, shell, YAML…) ou
-# « -- » (SQL). Heuristique volontairement simple (pas de lexer par langage) : elle
-# couvre les tutos et suffit tant qu'un bloc n'est pas dans un langage où « # »/« -- »
-# n'introduit pas un commentaire. Un flag « -spat » (un seul tiret) n'est PAS pris.
+# Ligne de commentaire d'un bloc de code : « # » ou « -- » en début de ligne
+# (Python, shell, SQL). Pas d'analyse par langage, ce qui suffit pour les tutos.
 _CODE_COMMENT = re.compile(r"^\s*(#|--)")
 
 
-# Retour à la ligne forcé : deux espaces (ou plus) en fin de ligne dans un paragraphe,
-# convention Markdown. Le marqueur est posé APRÈS html.escape, donc un « <br> » écrit
-# dans la source (escapé en &lt;br&gt;) ne peut pas être confondu avec lui.
+# Retour forcé : deux espaces en fin de ligne. Le <br> est posé après échappement,
+# donc un « <br> » écrit dans la source reste du texte.
 _BR = "<br>"
 _HARD_BREAK = "  "
 
 
 def _highlight_code(lines: list[str]) -> str:
-    """Assemble les lignes (déjà échappées) d'un bloc de code, en enveloppant les lignes
-    de COMMENTAIRE dans <span class="tok-comment"> (colorées par le CSS). Le reste est
-    laissé tel quel. Aucune coloration syntaxique au-delà des commentaires."""
+    """Assemble les lignes d'un bloc de code en colorant les commentaires
+    (classe tok-comment)."""
     return "\n".join(f'<span class="tok-comment">{ln}</span>'
                      if _CODE_COMMENT.match(ln) else ln
                      for ln in lines)
 
 
 def _emit_code(lines: list[str]) -> str:
-    """Bloc de code complet <pre><code>…</code></pre>, commentaires colorés. Point
-    d'émission UNIQUE, partagé par le bloc clôturé et le bloc non refermé en fin de
-    source, pour qu'ils rendent exactement la même chose."""
+    """Bloc <pre><code>, commun au bloc fermé et à celui resté ouvert en fin de texte."""
     return "<pre><code>" + _highlight_code(lines) + "</code></pre>"
 
 
 def to_html(md: str) -> str:
-    """Convertit une chaîne Markdown (sous-ensemble) en HTML. Le texte est échappé
-    avant balisage : le rendu ne peut pas contenir de HTML non voulu."""
+    """Convertit du Markdown (sous-ensemble ci-dessus) en HTML."""
     lines = html.escape(md, quote=False).splitlines()
     out: list[str] = []
-    para: list[str] = []          # lignes du paragraphe courant
-    list_items: list[str] = []    # items de liste courants
-    in_code = False               # dans un bloc de code clôturé (```) ?
-    code_lines: list[str] = []    # lignes du bloc de code courant, verbatim
+    para: list[str] = []
+    list_items: list[str] = []
+    in_code = False
+    code_lines: list[str] = []
 
     def flush_para():
         if para:
-            # Lignes recollées par une espace, sauf après un retour forcé où le <br>
-            # sépare déjà ; celui de la dernière ligne n'a pas d'objet, on le retire.
+            # Lignes jointes par une espace, sauf après un <br> ; le <br> final est retiré.
             text = "".join(ln if ln.endswith(_BR) else ln + " " for ln in para)
             out.append(f"<p>{_inline(text.rstrip().removesuffix(_BR))}</p>")
             para.clear()
@@ -116,8 +91,7 @@ def to_html(md: str) -> str:
             list_items.clear()
 
     for raw in lines:
-        # Bloc de code clôturé : rendu VERBATIM (ni inline, ni jointure de lignes) ;
-        # une 2ᵉ ligne ``` le ferme. Le contenu est déjà échappé (html.escape en amont).
+        # Dans un bloc de code : lignes gardées telles quelles jusqu'au ``` suivant.
         if in_code:
             if raw.strip().startswith("```"):
                 out.append(_emit_code(code_lines))
@@ -135,19 +109,19 @@ def to_html(md: str) -> str:
             flush_list()
             continue
 
-        if stripped.startswith("```"):            # ``` → ouverture d'un bloc de code
+        if stripped.startswith("```"):            # ouverture d'un bloc de code
             flush_para()
             flush_list()
             in_code = True
             continue
 
-        if re.fullmatch(r"-{3,}", stripped):      # --- → séparateur
+        if re.fullmatch(r"-{3,}", stripped):      # séparateur
             flush_para()
             flush_list()
             out.append("<hr>")
             continue
 
-        h = re.match(r"(#{1,3})\s+(.*)", stripped)  # titres
+        h = re.match(r"(#{1,3})\s+(.*)", stripped)  # titre
         if h:
             flush_para()
             flush_list()
@@ -161,12 +135,12 @@ def to_html(md: str) -> str:
             list_items.append(item.group(1).strip())
             continue
 
-        # sinon : ligne de paragraphe (une liste en cours est close)
+        # Ligne de paragraphe : une liste en cours est close.
         flush_list()
         # `line` a perdu les espaces de fin : le retour forcé se lit sur `raw`.
         para.append(stripped + (_BR if raw.endswith(_HARD_BREAK) else ""))
 
-    if in_code:      # bloc de code non refermé en fin de source : on le clôt proprement
+    if in_code:      # bloc de code jamais refermé
         out.append(_emit_code(code_lines))
     flush_para()
     flush_list()
@@ -177,11 +151,9 @@ _SECTION_H2 = re.compile(r"^##\s+(.+)$")
 
 
 def split_sections(md: str) -> tuple[str, list[tuple[str, str]]]:
-    """Découpe un Markdown en sections de titre « ## », pour un affichage en onglets.
-    Renvoie (intro_html, [(titre, corps_html), …]) : `intro_html` est tout ce qui précède
-    le premier « ## » (converti par to_html, « » si rien) ; puis une entrée par section,
-    son titre en texte et son corps converti. Un « ## » situé DANS un bloc de code
-    (``` … ```) n'est pas un séparateur. Fonction pure."""
+    """Découpe un Markdown en sections « ## » pour les onglets. Renvoie (intro_html,
+    [(titre, corps_html)]), l'intro étant ce qui précède le premier « ## ». Un « ## »
+    dans un bloc de code n'est pas un séparateur."""
     intro: list[str] = []
     sections: list[tuple[str, list[str]]] = []
     in_code = False

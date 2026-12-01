@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Génère un site statique de téléchargement pour les données IGN de la
-Géoplateforme : produits organisés par thème, fiche par produit (résumé + liens
-de spécification), arborescence de téléchargement pointant vers data.geopf.fr.
+"""Génère le site statique de téléchargement des données de la Géoplateforme :
+produits par thème, une fiche par produit, et l'arborescence de ses fichiers sur
+data.geopf.fr. Bibliothèque standard uniquement, Python 3.11 ou plus.
 
-Stdlib uniquement (urllib + xml.etree). Aucune dépendance. Python ≥ 3.11.
-
-    python build.py                          # rebuild complet dans ./site
-    python build.py --only ADMIN-EXPRESS     # ne construire qu'un produit (test)
-    python build.py --only-theme admin       # ne construire qu'un thème (test)
-    python build.py --check                  # dérive catalogue ↔ API (ne construit rien)
-    python build.py --cloud-only BDTOPO      # régénère le seul encart cloud-native (sans re-crawl)
-    python -m unittest                       # tests des fonctions pures (sans réseau)
+    python build.py                          # reconstruction complète dans ./site
+    python build.py --only ADMIN-EXPRESS     # un seul produit
+    python build.py --only-theme admin       # un seul thème
+    python build.py --check                  # écarts entre catalogue et API, sans build
+    python build.py --cloud-only BDTOPO      # encart cloud-native seul, sans crawl
+    python -m unittest                       # tests, sans réseau
 """
 
 from __future__ import annotations
@@ -34,25 +32,20 @@ from gpf.validate import check_drift
 
 DEFAULT_CATALOGUE = "catalogue.jsonc"
 DEFAULT_OUT = "site"
-ASSETS_DIR = "assets"        # copié tel quel vers <out>/assets (logos de producteurs…)
-PAGES_DIR = "pages"          # sources Markdown des pages éditoriales (converties, NON copiées)
-TUTOS_DIR = "tutos"          # tutos cloud-native par produit : tutos/<id>.md (Markdown, convertis)
+ASSETS_DIR = "assets"        # copié tel quel dans <out>/assets
+PAGES_DIR = "pages"          # Markdown des pages éditoriales
+TUTOS_DIR = "tutos"          # tutos/<id>.md : tutos de l'encart cloud-native
 PRIVACY_SLUG = "confidentialite"  # pages/confidentialite.md, publiée à /confidentialite/
-                                  # (lien du pied de page, cf. site.footer du catalogue)
-# Repère d'insertion : _prepend_body insère l'en-tête produit juste après ce <main>
-# du gabarit render._PAGE. Doit rester synchrone avec render._PAGE.
+# Repère après lequel _prepend_body insère l'en-tête produit ; doit suivre render._PAGE.
 _MAIN_TAG = "<main>\n"
-# Marqueurs (commentaires HTML) encadrant l'encart cloud-native dans le index.html d'une
-# fiche : --cloud-only remplace ce qui est entre eux sans re-crawler l'arbre de télécharg.
+# Marqueurs de l'encart cloud-native dans une fiche, que --cloud-only remplace.
 _CLOUD_START = "<!--cloud-native:start-->"
 _CLOUD_END = "<!--cloud-native:end-->"
 
 
 def _section_card(product, title: str, cat: Catalogue,
                   cloud_native: bool = False) -> dict:
-    """Dict d'un produit tel que stocké dans `sections` (consommé par _cards).
-    Factorise les deux branches de run_build (page éditoriale / produit crawlé).
-    `cloud_native` : le produit expose-t-il un accès direct (badge sur la carte) ?"""
+    """Carte d'un produit pour l'accueil et les pages de thème (cf. _cards)."""
     return {"id": product.id, "title": title, "summary": product.summary,
             "update": product.update, "order": product.order,
             "retired": product.retired, "cloud_native": cloud_native,
@@ -60,27 +53,21 @@ def _section_card(product, title: str, cat: Catalogue,
 
 
 def _product_crumbs(theme_label: str, title: str) -> list[tuple[str, int]]:
-    """Fil d'Ariane d'une page produit à /<theme>/<produit>/ : Accueil = 2 crans
-    plus haut, le thème 1, la page courante 0. Commun aux fiches et aux pages
-    éditoriales."""
+    """Fil d'Ariane d'une page /<theme>/<produit>/."""
     return [("Accueil", 2), (theme_label, 1), (title, 0)]
 
 
 def _filtered_out(only: str | None, only_theme: str | None,
                   product_id: str, theme: str) -> bool:
-    """Vrai si un filtre --only / --only-theme est actif et exclut ce produit.
-    Le produit reste listé dans la navigation (sa carte est déjà enregistrée),
-    mais il n'est ni crawlé ni construit."""
+    """Vrai si --only ou --only-theme exclut ce produit du build ; sa carte reste
+    dans la navigation."""
     return bool((only and only != product_id)
                 or (only_theme and only_theme != theme))
 
 
 def _warn_uncurated_formats(ctx: Ctx, resources: list[dict]) -> None:
-    """Garde-fou : signale tout code de format exposé par le service mais absent de
-    rules.FORMAT_LABELS (il s'afficherait alors avec le libellé brut de l'API). La
-    liste des formats vient du capabilities (`fmt_all` de chaque ressource) — la
-    source de vérité — donc la vérification est complète même sous --only. Non
-    bloquant : rappel de compléter le mapping quand un nouveau format apparaît."""
+    """Signale les codes de format absents de rules.FORMAT_LABELS. Ils sont lus au
+    capabilities, donc tous vérifiés, même avec --only."""
     codes = {c for r in resources for c in r.get("fmt_all", ())}
     for code in sorted(uncurated_formats(codes)):
         log(f"  ⚠ format « {code} » exposé par le service mais sans libellé curé "
@@ -89,11 +76,9 @@ def _warn_uncurated_formats(ctx: Ctx, resources: list[dict]) -> None:
 
 
 def _fetch_chunk_live(ctx: Ctx, cat: Catalogue) -> dict:
-    """Ressources du service cloud-native (chunk), indexées par id, pour résoudre les
-    « cloud_native » déclarés (badges des cartes et encarts d'accès direct). Renvoie {}
-    si aucun produit inclus ne déclare d'accès direct (aucune requête) ou si le service
-    est inaccessible : service SECONDAIRE, on n'échoue alors PAS le build (le site de
-    téléchargement classique reste complet), on se contente d'un avertissement."""
+    """Ressources du service chunk, par id. {} si aucun produit inclus n'a d'accès
+    direct, ou si le service ne répond pas : le build continue alors sans badges ni
+    encarts."""
     if not any(p.cloud_native for p in cat.included()):
         return {}
     resources = fetch_capabilities(ctx.client, cat.services["chunk"],
@@ -106,10 +91,8 @@ def _fetch_chunk_live(ctx: Ctx, cat: Catalogue) -> dict:
 
 
 def _cloud_tuto(product_id: str) -> tuple[str, list[tuple[str, str]]]:
-    """Tutos d'un produit découpés en sections (pour les onglets) : split de
-    tutos/<product_id>.md par titres « ## », ou ("", []) si le fichier n'existe pas
-    (l'encart s'affiche alors sans onglets). Contenu éditorial maintenu à la main,
-    comme les pages/*.md."""
+    """Tutos d'un produit (tutos/<id>.md) découpés en onglets, ou ("", []) sans
+    fichier."""
     path = os.path.join(TUTOS_DIR, f"{product_id}.md")
     if not os.path.isfile(path):
         return "", []
@@ -118,12 +101,8 @@ def _cloud_tuto(product_id: str) -> tuple[str, list[tuple[str, str]]]:
 
 
 def _cloud_block(ctx: Ctx, resource_entry: dict, product, site: dict) -> str:
-    """HTML de l'encart d'accès direct d'un produit : sonde COURTE de sa ressource chunk
-    (cloud.fetch_product_layers, en épinglant product.cloud_edition si défini) + tutos
-    éditoriaux (tutos/<id>.md), puis rendu (render.cloud_block). Renvoie « » si la
-    ressource n'expose finalement aucune couche exploitable (ex. feuilles inaccessibles
-    au build, malgré un format annoncé au capabilities) — signalé, non bloquant. Appelé
-    seulement pour un produit à accès direct effectivement construit."""
+    """HTML de l'encart d'accès direct d'un produit : couches lues sur le service
+    chunk, puis tutos. "" si aucune couche n'est exploitable (signalé)."""
     layers = cloud.fetch_product_layers(ctx.client, resource_entry, product.cloud_edition)
     if not layers:
         rid = resource_id(resource_entry)
@@ -131,16 +110,13 @@ def _cloud_block(ctx: Ctx, resource_entry: dict, product, site: dict) -> str:
             "exploitable au build — encart omis.")
         ctx.warnings.append(f"{product.id} : cloud-native sans couche exploitable ({rid})")
         return ""
-    # Format(s) annoncé(s) au capabilities mais dont la feuille était injoignable au build :
-    # l'encart se rend avec les formats survivants, mais on ne retire pas un format en
-    # silence (cohérent avec le signalement au niveau ressource ci-dessus).
+    # Formats annoncés mais injoignables : absents de l'encart, et signalés.
     if layers.get("degraded"):
         fmts = ", ".join(layers["degraded"])
         log(f"  ! « {product.id} » : format(s) cloud-native injoignable(s) au build "
             f"({fmts}) — retiré(s) de l'encart.")
         ctx.warnings.append(f"{product.id} : format(s) cloud injoignable(s) au build ({fmts})")
-    # Édition épinglée demandée mais absente de tous les formats → repli sur la dernière,
-    # signalé (sinon l'épingle serait silencieusement ignorée : footgun).
+    # Édition épinglée introuvable : repli sur la plus récente, signalé.
     if product.cloud_edition and all(
             f["edition"] != product.cloud_edition for f in layers["formats"]):
         log(f"  ! « {product.id} » : édition cloud épinglée « {product.cloud_edition} » "
@@ -148,8 +124,7 @@ def _cloud_block(ctx: Ctx, resource_entry: dict, product, site: dict) -> str:
         ctx.warnings.append(f"{product.id} : cloud_edition « {product.cloud_edition} » "
                             "introuvable (repli dernière édition)")
     tuto_intro, tuto_tabs = _cloud_tuto(product.id)
-    # Le CSS ne sait afficher que render.MAX_CLOUD_TABS onglets : au-delà, _cloud_tabs
-    # tronque — on le signale pour que l'auteur du tuto réduise ses sections « ## ».
+    # Sections en trop : tronquées par render._cloud_tabs, signalées ici.
     if len(tuto_tabs) > render.MAX_CLOUD_TABS:
         log(f"  ! « {product.id} » : tuto à {len(tuto_tabs)} sections pour "
             f"{render.MAX_CLOUD_TABS} onglets affichables — sections en trop tronquées.")
@@ -162,16 +137,12 @@ def _cloud_block(ctx: Ctx, resource_entry: dict, product, site: dict) -> str:
 def run_build(cat: Catalogue, out_dir: str, only: str | None,
               only_theme: str | None, rps: float, workers: int = 8,
               fail_fast: bool = False) -> int:
-    """Reconstruit le site : chaque produit inclus est re-crawlé (pas de cache).
+    """Reconstruit le site en re-crawlant chaque produit inclus.
 
-    `only` / `only_theme` restreignent le crawl à un produit / un thème (test) ;
-    dans les deux cas les autres dossiers ne sont pas purgés. Les pages de thème
-    et l'accueil sont toujours régénérées à partir du catalogue complet, de sorte
-    que la navigation reste cohérente même quand un seul produit/thème est crawlé.
-
-    `fail_fast` : interrompt le build au 1er feed tombé en erreur fatale, au lieu de
-    tout collecter (fail-at-last, défaut). Le rendu global (accueil, thèmes, assets)
-    est alors sauté : le build échoue et rien n'est publié de toute façon."""
+    Avec `only` ou `only_theme`, seul ce produit ou ce thème est crawlé et rien n'est
+    purgé ; l'accueil et les pages de thème sont quand même régénérés en entier. Avec
+    `fail_fast`, le build s'arrête à la première erreur fatale, sans écrire les pages
+    communes."""
     t0 = time.monotonic()
     site = cat.site
     client = Client(rps=rps, workers=workers)
@@ -181,7 +152,7 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
         return 1
     live = {resource_id(e): e for e in resources}
 
-    # Horodatage du build en heure de Paris (indépendant du fuseau du runner CI).
+    # Heure de Paris, quel que soit le fuseau du runner.
     now_paris = datetime.now(ZoneInfo("Europe/Paris"))
     generated = f"{fmt_datetime(now_paris.isoformat())} (heure de Paris)"
     footer = render.render_footer(site["footer"], generated)
@@ -190,19 +161,15 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
     ctx = Ctx(client, out_dir, footer, repo_link, analytics,
               max_entries=site["max_entries"], workers=workers, fail_fast=fail_fast)
     _warn_uncurated_formats(ctx, resources)
-    # Ressources du 2e service (cloud-native), pour les badges et encarts d'accès direct.
-    # {} si aucun produit ne le déclare ou si le service est indisponible (non bloquant).
     chunk_live = _fetch_chunk_live(ctx, cat)
 
-    sections: dict[str, list[dict]] = {}   # theme_id → [{id, title, summary}, …]
+    sections: dict[str, list[dict]] = {}   # cartes par thème
     keep_themes: set[str] = set()
     built = 0
-    aborted = False                        # coupé par --fail-fast (rendu global sauté)
+    aborted = False                        # arrêt par --fail-fast
 
     for product in cat.included():
-        # 1. Résoudre l'entrée API. Une « page éditoriale » (product.page) n'a pas de
-        #    ressource API ; un produit crawlé absent de l'API est ignoré ici, avant
-        #    même d'apparaître dans la navigation.
+        # 1. Ressource API du produit ; une page éditoriale n'en a pas.
         entry = None
         if not product.page:
             entry = live.get(product.id)
@@ -210,50 +177,32 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
                 log(f"  ! « {product.id} » inclus mais absent de l'API — ignoré.")
                 continue
 
-        # 2. Enregistrer la carte pour la navigation — TOUJOURS, même si --only saute
-        #    la construction plus bas : l'accueil et les pages de thème restent complets.
+        # 2. Carte du produit, enregistrée même si --only l'exclut : la navigation
+        #    reste complète.
         theme = cat.resolve_theme(product)
         theme_dir = slug(theme)
         title = product.title or (entry and entry["title"]) or product.id
         keep_themes.add(theme_dir)
-        # Accès direct POSSIBLE d'après le capabilities (ressource chunk résolue ET format
-        # surfacé GeoParquet/FlatGeoBuf), sans requête de plus. C'est la condition pour
-        # SONDER le service ; le badge n'est CONFIRMÉ qu'après la sonde live (étape 3) : si
-        # l'encart s'avère vide, on retire le badge (plus bas) pour ne pas promettre un
-        # accès direct absent. Exclut les pages éditoriales (ni arbre ni encart). Pour un
-        # produit que --only ne reconstruit pas, le badge reste celui du capabilities.
+        # Accès direct annoncé par le capabilities ; le badge est retiré plus bas si
+        # l'encart se révèle vide.
         cloud_entry = (chunk_live.get(product.cloud_native)
                        if product.cloud_native and not product.page else None)
         has_cloud = bool(cloud_entry and cloud.has_surfaced_format(cloud_entry))
         card = _section_card(product, title, cat, has_cloud)
         sections.setdefault(theme, []).append(card)
 
-        # 3. Construire — sauf si un filtre --only/--only-theme exclut ce produit.
+        # 3. Construction, sauf si un filtre exclut le produit.
         if _filtered_out(only, only_theme, product.id, theme):
             continue
         log(f"+ {title}")
         prod_dir = os.path.join(out_dir, theme_dir, product.id)
-        # Fail-fast : la 1re erreur fatale remonte d'ICI sous forme de FailFast (cf.
-        # Ctx.fatal), depuis n'importe quelle profondeur du crawl — y compris depuis le
-        # préchargement des sous-feeds, qui sur un gros produit dure des dizaines de
-        # minutes. Un build en échec ne publie rien (deploy conditionné à la réussite du
-        # build) : on coupe donc au plus tôt pour ne pas brûler le temps restant. Sans
-        # l'option, rien ne lève et on poursuit (fail-at-last) afin de lister TOUS les
-        # feeds cassés.
+        # FailFast peut remonter de n'importe quelle profondeur du crawl.
         try:
             if product.page:
-                # Page éditoriale : Markdown converti en HTML, pas de crawl ni de listing.
                 _build_page(ctx, product, prod_dir, title, cat.theme_label(theme))
             else:
-                # Encart d'accès direct : sonde COURTE du service chunk, seulement pour un
-                # produit à accès direct effectivement construit (haut de fiche, au-dessus
-                # de l'arbre). Vide sinon.
                 cloud_html = (_cloud_block(ctx, cloud_entry, product, site)
                               if has_cloud else "")
-                # La sonde live peut ne rien ramener (feuilles inaccessibles/partielles au
-                # build) alors que le capabilities annonçait un format : encart vide → on
-                # retire le badge de la carte, pour ne pas afficher « Cloud-native » sur une
-                # fiche dépourvue d'accès direct.
                 if has_cloud and not cloud_html:
                     card["cloud_native"] = False
                 _build_product(ctx, product, entry, prod_dir, title,
@@ -265,15 +214,14 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
             break
         built += 1
 
-    # Rendu global (purge, assets, feuille de style, thèmes, accueil) — sauté si on a
-    # coupé en fail-fast : la grille de cartes est partielle et rien ne sera publié.
+    # Pages et fichiers communs, sauf après --fail-fast : le build échoue de toute façon.
     if not aborted:
         if not only and not only_theme:
             prune_subdirs(out_dir, keep_themes)
         _copy_assets(out_dir)
-        render.write_stylesheet(out_dir)      # feuille de style partagée (une fois)
-        render.write_robots(out_dir)          # robots.txt : blocage des crawlers IA
-        render.write_favicon(out_dir)         # favicon SVG partagée (une fois)
+        render.write_stylesheet(out_dir)
+        render.write_robots(out_dir)
+        render.write_favicon(out_dir)
         _write_theme_pages(ctx, cat, sections)
         _write_home(ctx, cat, sections)
         _write_privacy_page(ctx)
@@ -296,8 +244,7 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
             log(f"  - {w}")
 
     if ctx.errors:
-        # Erreurs réseau/données : le site rendu est incomplet. On échoue pour que
-        # le workflow CI (upload-pages) ne publie pas un site tronqué.
+        # Site incomplet : l'échec empêche sa publication.
         log(f"\nERREURS FATALES ({len(ctx.errors)}) :")
         for e in ctx.errors:
             log(f"  - {e}")
@@ -308,25 +255,17 @@ def run_build(cat: Catalogue, out_dir: str, only: str | None,
 
 def _build_product(ctx: Ctx, product, entry, prod_dir, title, theme_label,
                    cloud_html: str = "") -> None:
-    """Fiche produit : en-tête éditorial + éventuel encart d'accès direct cloud-native
-    (`cloud_html`) + arborescence de téléchargement.
-
-    build_dir écrit le index.html du dossier produit (avec le listing). On le
-    laisse faire, puis on relit ce listing pour le préfixer de l'en-tête produit :
-    plus simple, build_dir reste inchangé et gère tous les cas (aplatissement,
-    groupement, garde-fou volumétrie). L'encart cloud-native s'insère ENTRE l'en-tête
-    et l'arbre : visible dès l'ouverture, même sur une fiche à l'arbre très long."""
+    """Fiche produit : crawl de l'arborescence, puis insertion en haut de la page de
+    l'en-tête du produit et de l'encart `cloud_html`."""
     build_dir(ctx, entry["href"], prod_dir, _product_crumbs(theme_label, title), depth=1)
-    # Encart encadré de marqueurs → régénérable seul via --cloud-only (sans re-crawl).
     cloud_section = f"{_CLOUD_START}{cloud_html}{_CLOUD_END}" if cloud_html else ""
     header = render.product_header(product) + cloud_section + "<hr>"
     _prepend_body(os.path.join(prod_dir, "index.html"), header)
 
 
 def _splice_cloud(page: str, inner: str) -> str | None:
-    """Remplace, dans une page déjà rendue, le contenu entre les marqueurs cloud-native
-    (marqueurs inclus) par `inner` (réenveloppé des marqueurs). Renvoie la page modifiée,
-    ou None si les marqueurs sont absents/incohérents. Fonction pure."""
+    """Remplace le contenu entre les marqueurs cloud-native d'une page par `inner`.
+    None si les marqueurs manquent."""
     i = page.find(_CLOUD_START)
     j = page.find(_CLOUD_END)
     if i < 0 or j < 0 or j < i:
@@ -335,11 +274,8 @@ def _splice_cloud(page: str, inner: str) -> str | None:
 
 
 def _patch_cloud(ctx: Ctx, product, resource_entry: dict, prod_dir: str, site: dict) -> bool:
-    """Régénère l'encart cloud-native d'un produit et le réinjecte dans sa fiche DÉJÀ
-    construite (`<prod_dir>/index.html`), SANS re-crawler l'arbre de téléchargement.
-    Renvoie True si la fiche a été patchée. Non destructif sinon : signale et n'écrit rien
-    si la fiche est absente ou dépourvue des marqueurs cloud (fiche à construire une fois
-    en entier au préalable)."""
+    """Régénère l'encart cloud-native d'une fiche déjà construite, sans re-crawler.
+    Renvoie False, sans rien écrire, si la fiche ou ses marqueurs manquent."""
     index = os.path.join(prod_dir, "index.html")
     if not os.path.isfile(index):
         log(f"  ! « {product.id} » : fiche absente ({index}) — construire la fiche une fois "
@@ -361,12 +297,9 @@ def _patch_cloud(ctx: Ctx, product, resource_entry: dict, prod_dir: str, site: d
 
 def run_cloud_only(cat: Catalogue, out_dir: str, only: str | None,
                    rps: float, workers: int = 8) -> int:
-    """Régénère UNIQUEMENT l'encart cloud-native des fiches (sonde courte du service chunk
-    + tutos), sans re-crawler les arbres de téléchargement : patche les fiches existantes
-    entre leurs marqueurs cloud, et réécrit la feuille de style partagée (pour refléter
-    d'éventuels ajustements CSS). `only` : un id de produit, ou None = tous les produits à
-    accès direct. Ne touche ni à l'accueil, ni aux pages de thème, ni aux scripts du
-    gabarit (un build complet reste nécessaire pour ceux-là)."""
+    """Régénère seulement les encarts cloud-native des fiches existantes (`only` : un
+    produit, ou None pour tous) et style.css. L'accueil, les pages de thème et le
+    gabarit ne sont pas touchés."""
     t0 = time.monotonic()
     site = cat.site
     client = Client(rps=rps, workers=workers)
@@ -378,12 +311,9 @@ def run_cloud_only(cat: Catalogue, out_dir: str, only: str | None,
         return 2
 
     chunk_live = _fetch_chunk_live(ctx, cat)
-    render.write_stylesheet(out_dir)          # applique aussi d'éventuels ajustements CSS
+    render.write_stylesheet(out_dir)          # pour les retouches de CSS
     if not chunk_live:
-        # _fetch_chunk_live renvoie {} dans DEUX cas distincts : aucun produit à accès
-        # direct déclaré (rien à faire, aucune requête émise) OU service réellement
-        # injoignable. On les sépare via `targets` pour ne pas annoncer « indisponible »
-        # alors que le service n'a même pas été contacté.
+        # {} : aucun produit concerné, ou service injoignable.
         if targets:
             log("Service cloud-native indisponible — aucun encart régénéré.")
             return 1
@@ -413,12 +343,8 @@ def run_cloud_only(cat: Catalogue, out_dir: str, only: str | None,
 
 
 def _build_page(ctx: Ctx, product, prod_dir, title, theme_label) -> None:
-    """Page éditoriale : convertit pages/<product.page> (Markdown) en HTML et écrit
-    la page dédiée à /<theme>/<produit>/. Pas de crawl, pas de listing.
-
-    Lève CatalogueError si le fichier Markdown est introuvable : une entrée « page »
-    qui pointe vers un fichier absent est une erreur de configuration à corriger,
-    pas à ignorer silencieusement (la carte mènerait à une page vide)."""
+    """Page éditoriale : pages/<product.page> converti en HTML. Lève CatalogueError
+    si le fichier manque."""
     md_path = os.path.join(PAGES_DIR, product.page)
     if not os.path.isfile(md_path):
         raise CatalogueError(
@@ -431,9 +357,8 @@ def _build_page(ctx: Ctx, product, prod_dir, title, theme_label) -> None:
 
 
 def _prepend_body(index_path: str, html_fragment: str) -> None:
-    """Insère `html_fragment` juste après <main> dans un index.html déjà écrit.
-    Lève si le repère <main> est introuvable : ce couplage avec render._PAGE ne
-    doit pas casser silencieusement (sinon la fiche produit perdrait son en-tête)."""
+    """Insère `html_fragment` juste après <main> dans une page déjà écrite. Lève une
+    erreur si le repère manque, plutôt que de perdre l'en-tête en silence."""
     with open(index_path, encoding="utf-8") as f:
         page = f.read()
     if _MAIN_TAG not in page:
@@ -445,13 +370,9 @@ def _prepend_body(index_path: str, html_fragment: str) -> None:
 
 
 def _cards(entries: list[dict], prefix: str, depth: int = 0) -> list[dict]:
-    """Cartes produit, avec un préfixe de chemin sur le href (« » depuis la page
-    de thème, « <theme>/ » depuis l'accueil). Ordonnées par `order` croissant ;
-    à `order` égal, l'ordre du catalogue est conservé (tri stable de Python).
-
-    `depth` = nombre de dossiers entre la page qui affiche la carte et la racine
-    du site (0 = accueil, 1 = page de thème). Sert à préfixer le chemin des logos
-    des producteurs (rangés sous `assets/`, à la racine) pour qu'ils restent relatifs."""
+    """Cartes prêtes à afficher, triées par `order` (ordre du catalogue à égalité).
+    `prefix` précède les liens ; `depth` (0 pour l'accueil, 1 pour une page de thème)
+    sert aux chemins relatifs des logos."""
     up = "../" * depth
     return [{"href": f'{prefix}{e["id"]}/', "title": e["title"],
              "summary": e["summary"], "update": e.get("update", ""),
@@ -462,9 +383,7 @@ def _cards(entries: list[dict], prefix: str, depth: int = 0) -> list[dict]:
 
 
 def _card_producers(producers: list[dict] | None, up: str) -> list[dict]:
-    """Producteurs prêts à afficher : [{name, logo}, …] dans l'ordre déclaré, où
-    `logo` est un chemin relatif depuis la page courante (préfixé de `up` et de
-    `assets/`), ou vide. Liste vide si le produit n'a pas de producteur."""
+    """Producteurs d'une carte, logos en chemin relatif depuis la page (`up`)."""
     return [{"name": p["name"],
              "logo": f"{up}assets/{p['logo']}" if p["logo"] else ""}
             for p in (producers or [])]
@@ -510,9 +429,7 @@ def _write_privacy_page(ctx: Ctx) -> None:
 
 
 def _copy_assets(out_dir: str) -> None:
-    """Copie ./assets vers <out>/assets (logos de producteurs et autres statiques).
-    Sans dossier assets local, il n'y a rien à copier — cas normal si aucun logo
-    n'est déclaré. La cible est reconstruite à chaque build (pas de résidu)."""
+    """Copie ./assets dans <out>/assets, en remplaçant la copie précédente."""
     dest = os.path.join(out_dir, ASSETS_DIR)
     if not os.path.isdir(ASSETS_DIR):
         shutil.rmtree(dest, ignore_errors=True)
@@ -522,9 +439,8 @@ def _copy_assets(out_dir: str) -> None:
 
 
 def _parse_args(argv=None) -> argparse.Namespace:
-    """Décrit la ligne de commande et rejette les combinaisons d'options invalides.
-    Les refus passent par p.error (usage sur stderr, sortie en code 2) : le parser
-    reste donc local à cette fonction, qui ne rend que les options validées."""
+    """Lit la ligne de commande et refuse les combinaisons d'options invalides
+    (sortie en code 2)."""
     p = argparse.ArgumentParser(description="Générateur du site de téléchargement Géoplateforme.")
     p.add_argument("--catalogue", default=DEFAULT_CATALOGUE, help="fichier catalogue (défaut : catalogue.jsonc)")
     p.add_argument("--out", default=DEFAULT_OUT, help="dossier de sortie (défaut : site)")
@@ -557,17 +473,15 @@ def _parse_args(argv=None) -> argparse.Namespace:
 
 
 def main(argv=None) -> int:
-    # 1. Options de la ligne de commande, déjà validées entre elles (sinon argparse a quitté).
     args = _parse_args(argv)
 
-    # 2. Catalogue : source de vérité du build. Illisible ou invalide, on échoue immédiatement.
     try:
         cat = load_catalogue(args.catalogue)
     except CatalogueError as e:
         log(f"ERREUR catalogue : {e}")
         return 2
 
-    # 3. Thème inconnu : contrôle qui exige le catalogue, donc impossible dans _parse_args.
+    # Vérifiable seulement une fois le catalogue chargé.
     if args.only_theme:
         valid = {tid for tid, _ in cat.themes_in_display_order()}
         if args.only_theme not in valid:
@@ -575,16 +489,13 @@ def main(argv=None) -> int:
                 f"Thèmes disponibles : {', '.join(sorted(valid))}.")
             return 2
 
-    # 4. --check : sortie anticipée. Rapport de dérive entre le catalogue et l'API.
     if args.check:
         client = Client(rps=args.rps, workers=args.workers)
         return check_drift(client, cat)
 
-    # 5. --cloud-only : sortie anticipée. Réécrit l'encart cloud-native des fiches déjà construites.
     if args.cloud_only is not None:
         return run_cloud_only(cat, args.out, args.cloud_only or None, args.rps, args.workers)
 
-    # 6. Build complet (comportement par défaut), éventuellement restreint par --only/--only-theme.
     return run_build(cat, args.out, args.only, args.only_theme, args.rps, args.workers,
                      args.fail_fast)
 

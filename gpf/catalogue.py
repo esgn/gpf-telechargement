@@ -1,26 +1,20 @@
-"""Chargement du catalogue éditorial (catalogue.jsonc) et jointure avec le live.
+"""Chargement et validation du catalogue éditorial (catalogue.jsonc).
 
-L'API Géoplateforme ne fournit aucune métadonnée éditoriale (titre affichable,
-thème, description, lien de spécification) : tout cela est maintenu ici, dans un
-fichier JSON local, joint au crawl via l'identifiant de ressource (`id`).
-
-Le fichier est lu par json.loads après un mini-nettoyage tolérant les
-commentaires `//` en début de ligne et les virgules finales — pour qu'il reste
-éditable et annotable à la main sans dépendance à un parseur YAML/TOML."""
+L'API ne fournit ni titre affichable, ni thème, ni description, ni liens de
+spécification : ces informations sont maintenues dans le catalogue et jointes aux
+ressources par leur `id`."""
 
 from __future__ import annotations
 
 import json
 import re
 
-# Thème de repli : tout produit inclus sans thème valide y atterrit, plutôt que
-# de disparaître de la navigation.
+# Thème des produits inclus sans thème valide, pour qu'ils restent dans la navigation.
 FALLBACK_THEME = "autres"
 FALLBACK_THEME_LABEL = "Autres jeux de données"
 
-# Réglages facultatifs du bloc « site », avec la valeur neutre qui les désactive quand
-# ils sont absents du catalogue : texte vide (bloc masqué), pas de lien, pas de
-# comptage, 0 = pas de limite. Le titre, lui, est obligatoire (cf. load_catalogue).
+# Réglages facultatifs du bloc « site », avec la valeur qui désactive l'option quand
+# ils sont absents. site.title, lui, est obligatoire.
 SITE_OPTIONS = {
     "intro": "", "official_help_url": "", "help_text": "", "help_link_label": "",
     "footer": "", "repo_url": "", "goatcounter": "", "max_entries": 0,
@@ -33,9 +27,8 @@ class CatalogueError(Exception):
 
 
 def _as_id_list(value) -> list[str]:
-    """Normalise le champ « producer » en liste d'ids, en tolérant les deux formes
-    éditables à la main : une chaîne (« ign ») ou une liste (« [ign, insee] »).
-    Vides et doublons écartés ; l'ordre déclaré est conservé (ordre d'affichage)."""
+    """Normalise le champ « producer » (une chaîne ou une liste) en liste d'ids, sans
+    vides ni doublons, dans l'ordre déclaré."""
     if not value:
         return []
     raw = [value] if isinstance(value, str) else list(value)
@@ -60,39 +53,20 @@ class Product:
         self.title: str = raw.get("title") or ""
         self.theme: str = raw.get("theme") or ""
         self.summary: str = raw.get("summary") or ""
-        # Rythme ou statut de mise à jour, texte libre affiché tel quel sur la carte
-        # (« mensuel », « annuel », « arrêté depuis 2024 »…). Vide = ligne masquée.
         self.update: str = raw.get("update") or ""
         self.include: bool = raw.get("include", True)
-        # Produit arrêté : plus maintenu, généralement remplacé par un autre. Reste
-        # publié (contrairement à include=false), mais sa carte porte un fond ocre et
-        # un badge « Arrêté », et sa fiche un bandeau de statut. Défaut False = actif.
+        # Produit arrêté : reste publié, avec un badge et un bandeau.
         self.retired: bool = raw.get("retired", False)
-        # Entrée « page éditoriale » : si renseigné, ce n'est pas un produit crawlé
-        # mais une page de contenu rédigé. Nom d'un fichier Markdown dans pages/
-        # (ex. « mnt-lidarhd.md ») : le build le convertit en HTML et génère une page
-        # interne dédiée ; aucune ressource API n'est attendue (ni crawlée, ni
-        # signalée par --check). Vide = produit normal, joint au crawl via son id.
+        # Page éditoriale : fichier Markdown de pages/, publié à la place d'un crawl.
         self.page: str = raw.get("page") or ""
-        # Accès « cloud-native » : identifiant de la ressource du service chunk
-        # (services.chunk) exposant ce produit en formats interrogeables à distance
-        # (GeoParquet / FlatGeoBuf). Explicite car l'id chunk diffère de l'id du
-        # produit (ex. « BDTOPO » → « BDTOPO_PQT », « CONTOURS-IRIS » →
-        # « CONTOURS-IRIS-PARTIEL »). Vide = pas d'accès direct (ni encart, ni badge).
+        # Id de la ressource sur le service chunk, souvent différent de celui du
+        # produit (BDTOPO_PQT pour BDTOPO).
         self.cloud_native: str = raw.get("cloud_native") or ""
-        # Édition (date ISO, ex. « 2026-03-15 ») à ÉPINGLER pour l'accès direct, au lieu
-        # de la plus récente. Utile quand la dernière édition est en cours de publication
-        # (jeux de couches incohérents entre formats, cf. BD TOPO 2026-06-15). Vide
-        # (défaut) = dernière édition disponible, par format.
+        # Édition à privilégier pour l'accès direct ; vide pour la plus récente.
         self.cloud_edition: str = raw.get("cloud_edition") or ""
         self.order: int = raw.get("order", 100)
-        # id(s) du/des producteur(s), référence(s) vers catalogue.producers. Le
-        # champ « producer » accepte une chaîne (« ign ») ou une liste (coédition,
-        # ex. [« ign », « insee »]) ; normalisé ici en liste d'ids, vide = aucun.
         self.producers: list[str] = _as_id_list(raw.get("producer"))
-        # « type » : catégorie du document (contenu, livraison, guide…), qui pilote
-        # l'emoji affiché (cf. render.SPEC_ICONS). Optionnel : vide = document par
-        # défaut. Le rendu signale un type inconnu (typo) sans bloquer.
+        # « type » choisit l'emoji du lien (render.SPEC_ICONS) ; vide pour le défaut.
         self.specs = [
             {"label": s.get("label") or s["url"], "url": s["url"],
              "type": s.get("type") or ""}
@@ -103,13 +77,11 @@ class Product:
 class Catalogue:
     def __init__(self, site: dict, services: dict[str, str], themes: list[dict],
                  products: list[Product], producers: dict[str, dict] | None = None):
-        self.site = site                          # présentation du site web
-        # URL de base des services de téléchargement interrogés, par nom : « download »
-        # (arborescence classique) et « chunk » (accès direct cloud-native).
-        self.services = services
-        self.themes = themes                      # ordonnés (ordre d'affichage)
+        self.site = site
+        self.services = services                  # URL de base : download, chunk
+        self.themes = themes                      # dans l'ordre d'affichage
         self.products = products
-        self.producers = producers or {}          # id → {name, logo}
+        self.producers = producers or {}          # id : {name, logo}
         self._by_id = {p.id: p for p in products}
         self._theme_labels = {t["id"]: t["label"] for t in themes}
 
@@ -120,9 +92,8 @@ class Catalogue:
         return [p for p in self.products if p.include]
 
     def resolve_producers(self, product: Product) -> list[dict]:
-        """Producteurs d'un produit ([{name, logo}, …], dans l'ordre déclaré), ou
-        liste vide s'il n'en déclare aucun. Un id inconnu est écarté silencieusement
-        (la validation ne l'aurait laissé passer que pour un produit non inclus)."""
+        """Producteurs d'un produit ([{name, logo}], dans l'ordre déclaré). Un id
+        inconnu est ignoré."""
         return [self.producers[pid] for pid in product.producers
                 if pid in self.producers]
 
@@ -130,36 +101,35 @@ class Catalogue:
         return self._theme_labels.get(theme_id, FALLBACK_THEME_LABEL)
 
     def resolve_theme(self, product: Product) -> str:
-        """Thème effectif d'un produit : le sien s'il est déclaré, sinon `autres`."""
+        """Thème effectif d'un produit : le sien s'il est déclaré, sinon FALLBACK_THEME."""
         return product.theme if product.theme in self._theme_labels else FALLBACK_THEME
 
     def themes_in_display_order(self) -> list[tuple[str, str]]:
-        """(id, label) des thèmes déclarés dans l'ordre du fichier, suivi de
-        `autres` s'il est effectivement utilisé par un produit inclus."""
+        """(id, label) des thèmes dans l'ordre du catalogue, plus FALLBACK_THEME s'il
+        sert à un produit inclus."""
         order = [(t["id"], t["label"]) for t in self.themes]
         if any(self.resolve_theme(p) == FALLBACK_THEME for p in self.included()):
             order.append((FALLBACK_THEME, FALLBACK_THEME_LABEL))
         return order
 
 
-# Le texte est parcouru de gauche à droite à la recherche de trois motifs : une chaîne
-# JSON, gardée telle quelle ; un commentaire « // » ou une virgule finale, retirés.
-# Une chaîne étant lue d'un seul bloc, un « // » ou une virgule qu'elle contient (URL,
-# résumé) est préservé. Le « *+ » possessif lit chaque commentaire jusqu'au bout de sa
-# ligne : sans lui, un « // }, » placé après une virgule la ferait passer pour finale.
+# Trois motifs, lus de gauche à droite : une chaîne JSON (gardée, ce qui protège les
+# « // » et virgules qu'elle contient), un commentaire « // » ou une virgule finale
+# (retirés). Le « *+ » possessif lit un commentaire jusqu'au bout de sa ligne : sans
+# lui, un « // }, » après une virgule la ferait passer pour finale.
 _JSONC = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|,(?=(?:\s|//[^\n]*+)*[}\]])')
 
 
 def strip_json_comments(text: str) -> str:
     """Retire les commentaires `//` et les virgules finales d'un JSON annoté à la
-    main, sans toucher au contenu des chaînes (cf. _JSONC)."""
+    main, sans toucher aux chaînes."""
     return _JSONC.sub(lambda m: m[0] if m[0].startswith('"') else "", text)
 
 
 def load_catalogue(path: str) -> Catalogue:
-    """Charge, nettoie et valide le catalogue. Lève CatalogueError sur toute
-    incohérence (fichier absent, JSON invalide, id dupliqué, thème inconnu, titre du
-    site ou URL de service manquant)."""
+    """Charge et valide le catalogue. Lève CatalogueError si le fichier est absent ou
+    invalide, si un id est dupliqué, si un thème ou un producteur est inconnu, ou si
+    le titre du site ou l'URL d'un service manque."""
     try:
         with open(path, encoding="utf-8") as f:
             raw = f.read()
@@ -202,13 +172,10 @@ def load_catalogue(path: str) -> Catalogue:
                         f"« {p.id} » : producteur inconnu « {pid} » "
                         f"(déclarez-le dans producers[] ou laissez-le vide)")
 
-    # Réglages du site : le titre est obligatoire, une option absente prend sa valeur
-    # neutre (cf. SITE_OPTIONS).
     site = {**SITE_OPTIONS, **data.get("site", {})}
     if not site.get("title"):
         raise CatalogueError("titre du site manquant (site.title)")
 
-    # Services de téléchargement interrogés : l'URL de base de chacun est obligatoire.
     services = {}
     for name in ("download", "chunk"):
         service = (data.get("services") or {}).get(name)

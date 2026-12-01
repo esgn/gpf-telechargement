@@ -1,5 +1,5 @@
-"""Détection de dérive : compare le catalogue local au catalogue live de l'API,
-pour maintenir catalogue.jsonc à jour quand l'IGN ajoute/retire des ressources."""
+"""Détection de dérive (--check) : compare le catalogue aux ressources des deux
+services, pour le tenir à jour quand l'IGN ajoute ou retire des ressources."""
 
 from __future__ import annotations
 
@@ -10,20 +10,16 @@ from .model import resource_id
 
 
 def check_drift(client: Client, catalogue: Catalogue) -> int:
-    """Affiche un rapport de dérive des DEUX services (sans rien construire) : le
-    service de téléchargement (produits du catalogue ↔ ressources) et le service
-    cloud-native (« cloud_native » déclarés ↔ ressources chunk). Renvoie 0 si aucun
-    écart, 1 si le catalogue de téléchargement (principal) est inaccessible ; le
-    service cloud-native est SECONDAIRE, son indisponibilité est signalée sans faire
-    échouer."""
+    """Affiche les écarts entre le catalogue et les deux services, sans rien
+    construire. Renvoie 1 si le service de téléchargement est inaccessible, 0 sinon :
+    les écarts et une panne du service chunk sont seulement signalés."""
     url = catalogue.services["download"]
     resources = fetch_capabilities(client, url, label="catalogue de téléchargement")
     if resources is None:
         return 1
 
     live = {resource_id(e): (e["title"] or resource_id(e)) for e in resources}
-    # Entrées « page éditoriale » : ce ne sont pas des ressources de l'API, elles
-    # n'ont donc pas à figurer dans la dérive (ni « disparues », ni « introuvables »).
+    # Les pages éditoriales n'ont pas de ressource dans l'API.
     editorial = {p.id for p in catalogue.products if p.page}
     known = {p.id for p in catalogue.products} - editorial
     included = {p.id for p in catalogue.included()} - editorial
@@ -47,24 +43,16 @@ def check_drift(client: Client, catalogue: Catalogue) -> int:
 
 
 def _check_cloud_drift(client: Client, catalogue: Catalogue) -> None:
-    """Volet cloud-native du rapport : compare les « cloud_native » déclarés dans le
-    catalogue aux ressources du service chunk. Signale (a) les accès directs déclarés
-    qui ne résolvent plus (à corriger) et (b) les ressources chunk non encore
-    référencées (accès direct possible à câbler). Non bloquant : si le service chunk
-    est inaccessible, on l'indique et on s'arrête là (le volet téléchargement, lui,
-    a déjà son verdict).
-
-    Critère ALIGNÉ sur le build (build._build_product) : un « cloud_native » n'est
-    « résolu » que si sa ressource existe au capabilities ET y déclare un format surfacé
-    (GeoParquet/FlatGeoBuf, via has_surfaced_format) — sinon le build ne pose ni badge ni
-    encart. On restreint aux produits INCLUS non éditoriaux, comme le volet téléchargement,
-    pour ne pas alerter sur des produits que le build ne construit jamais."""
+    """Volet cloud-native : signale les `cloud_native` qui ne résolvent plus et les
+    ressources chunk que le catalogue n'utilise pas encore. Même critère que le
+    build : la ressource doit annoncer un format surfacé (has_surfaced_format).
+    Seuls les produits inclus et non éditoriaux sont considérés."""
     url = catalogue.services["chunk"]
     resources = fetch_capabilities(client, url, label="service cloud-native (chunk)")
     if resources is None:
         return
 
-    live = {resource_id(e): e for e in resources}   # entrée complète : besoin de fmt_all
+    live = {resource_id(e): e for e in resources}
     declared = {p.cloud_native: p.id for p in catalogue.included()
                 if p.cloud_native and not p.page}
 

@@ -1,17 +1,8 @@
-"""Règles d'affichage — déclarées ici, appliquées par le code.
+"""Règles d'affichage de l'arborescence de téléchargement : classement en dossiers,
+libellés, tri et fusion des territoires. Elles sont appliquées par crawl.py et
+décrites en clair dans RULES.md.
 
-Ce module rassemble, en un seul endroit lisible, les règles que l'on est
-*obligé* d'appliquer pour que l'arborescence de téléchargement de la
-Géoplateforme soit présentée « au mieux » à l'utilisateur. L'API expose un flux
-plat et parfois redondant ; ces règles reconstruisent une hiérarchie propre.
-
-Le but est documentaire autant que fonctionnel : chaque règle porte un nom et une
-description en langage clair, pour qu'on puisse relire « ce qu'on impose à tous
-les produits » sans lire la logique de crawl. `crawl.py` importe ces règles et
-les applique — il n'en définit aucune lui-même.
-
-Pour ajouter/retirer/réordonner une règle de classement, on édite `GROUP_LEVELS`
-ci-dessous ; le crawl suit automatiquement."""
+Pour ajouter, retirer ou réordonner un niveau de classement, éditer GROUP_LEVELS."""
 
 from __future__ import annotations
 
@@ -22,22 +13,15 @@ from typing import Callable
 
 @dataclass(frozen=True)
 class GroupLevel:
-    """Une règle de classement : range les sous-ressources d'un produit dans un
-    niveau de dossiers (territoire, date, format…).
+    """Un niveau de classement des sous-ressources d'un produit (territoire, date…).
 
-    - name        : nom court de la règle (pour la doc / le débogage).
-    - description : ce que la règle fait, en clair.
-    - key         : entry → (term, libellé). `term` sert de nom de dossier (slug)
-                    et de clé de tri ; `libellé` est le texte affiché.
-    - reverse     : trier les dossiers de ce niveau en ordre décroissant ?
-    - collapse_when_single : si toutes les entrées partagent une seule valeur pour
-                    ce niveau, faut-il le supprimer de l'arborescence (dossier
-                    inutile) ? La valeur figure alors déjà dans le nom du fichier.
-    - sort_key    : clé de tri des dossiers de ce niveau, appliquée à `(term,
-                    present)` où `present` est l'ensemble des terms du même niveau
-                    (défaut : le term lui-même = tri alphabétique). `present` permet
-                    un tri dépendant du contexte — ex. zone : le représentant d'un
-                    territoire DROM dépend des autres codes présents (ISO/région/dépt).
+    - name, description : nom court et explication en clair de la règle.
+    - key : donne (term, libellé) pour une entrée ; le term nomme le dossier.
+    - reverse : tri décroissant des dossiers.
+    - collapse_when_single : supprimer le niveau quand toutes les entrées ont la
+      même valeur.
+    - sort_key : clé de tri, appelée avec (term, present, product_id), où present
+      est l'ensemble des terms du niveau. Par défaut, le term lui-même.
     """
     name: str
     description: str
@@ -47,17 +31,14 @@ class GroupLevel:
     sort_key: Callable[..., object] = lambda term, present, product_id=None: term
 
 
-# Codes zone désignant un agrégat national ou une étendue supra-départementale.
+# Codes zone nationaux ou plus larges, triés en tête.
 _NATIONAL_ZONES = {"FRA", "FXX", "FR", "EUR", "WLD"}
 
-# Exception : produits où « FR » n'est PAS un agrégat national mais un simple code de
-# bloc (à trier comme les autres, pas en tête). Cas du LiDAR HD, découpé en blocs dont
-# l'un s'appelle « FR ». Pour ces produits, « FR » est retiré des zones nationales.
+# Produits où « FR » est un code de bloc (LiDAR HD) et non le territoire national.
 _FR_IS_BLOCK_PRODUCTS = {"LiDARHD-NUALID"}
 
-# Régions mono-départementales d'outre-mer → code ISO du même territoire. Sert à
-# rapprocher, dans le tri, le code région d'un DROM (R01…) de son ISO (GLP…) et de
-# son département (D971…). Les COM (SPM, BLM, MAF) n'ont pas de code région.
+# Régions d'outre-mer et code ISO de leur territoire, pour trier ensemble R01, GLP et
+# D971. Les COM (SPM, BLM, MAF) n'ont pas de code région.
 REGION_TO_ISO = {
     "R01": "GLP",           # Guadeloupe
     "R02": "MTQ",           # Martinique
@@ -66,33 +47,29 @@ REGION_TO_ISO = {
     "R06": "MYT",           # Mayotte
 }
 
-# Libellés de secours pour les codes zone que l'API laisse sans nom (label vide ou
-# égal au code). Le nom de dossier reste le code ; seul le TEXTE affiché est enrichi,
-# au format « CODE Nom » pour rester cohérent avec les zones nommées par l'API
-# (ex. « D054 Meurthe-et-Moselle »). À compléter si d'autres codes non nommés surgissent.
+# Noms des codes zone que l'API ne nomme pas (libellé vide ou égal au code). Seul le
+# texte affiché change, au format « CODE Nom » ; le dossier garde le code.
 ZONE_LABELS = {
-    # DROM (départements/régions d'outre-mer) — normalement nommés par l'API, mais
-    # présents ici en secours (certains produits les laissent sans label).
+    # DROM : normalement nommés par l'API, sauf sur certains produits.
     "D971": "Guadeloupe",
     "D972": "Martinique",
     "D973": "Guyane",
     "D974": "La Réunion",
     "D976": "Mayotte",
-    # COM et collectivités (souvent non nommées par l'API).
+    # COM et collectivités, souvent non nommées par l'API.
     "D975": "Saint-Pierre-et-Miquelon",
     "D977": "Saint-Barthélemy",
     "D978": "Saint-Martin",
     "D984": "Terres australes et antarctiques françaises",
-    "D986": "Wallis-et-Futuna",   # code INSEE 986, non nommé par l'API sur BD ORTHO
+    "D986": "Wallis-et-Futuna",
     "D987": "Polynésie française",
     "D988": "Nouvelle-Calédonie",
 }
 
 
 def zone_label(entry: dict) -> str:
-    """Libellé d'affichage d'une zone : celui fourni par l'API s'il existe, sinon un
-    repli depuis ZONE_LABELS au format « CODE Nom », sinon le code seul. Ne modifie
-    jamais le nom de dossier (le code zone), seulement le texte montré."""
+    """Libellé affiché d'une zone : celui de l'API s'il existe, sinon « CODE Nom »
+    d'après ZONE_LABELS, sinon le code."""
     code = entry["zone"]
     api_label = entry["zone_label"]
     if api_label and api_label != code:
@@ -102,10 +79,8 @@ def zone_label(entry: dict) -> str:
 
 
 def unlabeled_zones(entries: list[dict]) -> list[dict]:
-    """Entrées dont l'API n'a PAS nommé la zone (label vide ou égal au code), une par
-    code (la première rencontrée). On leur applique ensuite un repli (ZONE_LABELS ou
-    fusion DROM §3), mais on expose la liste pour journaliser le fichier amont concerné
-    et le remonter au producteur. Fonction pure."""
+    """Une entrée par code zone que l'API ne nomme pas, pour que le build signale le
+    fichier concerné."""
     seen: set[str] = set()
     out = []
     for e in entries:
@@ -117,72 +92,59 @@ def unlabeled_zones(entries: list[dict]) -> list[dict]:
 
 
 def _is_metro_dept(term: str) -> bool:
-    """« D » + 2 chiffres ≤ 95 (Corse D02A/D02B incluse) : département de métropole."""
+    """Département de métropole : D001 à D095, Corse D02A et D02B comprises."""
     return (len(term) == 4 and term[0] == "D"
             and term[1:3].isdigit() and int(term[1:3]) <= 95)
 
 
 def _is_region(term: str) -> bool:
-    """« R » + 2 chiffres : code région INSEE (R11, R24…, R01…R06 pour les DROM)."""
+    """Code région INSEE : R suivi de 2 chiffres (R11, R24, et R01 à R06 outre-mer)."""
     return len(term) == 3 and term[0] == "R" and term[1:].isdigit()
 
 
 def _drom_granularity(term: str) -> int:
-    """Rang de granularité d'un code DROM/COM au sein de son territoire, pour ordonner
-    ISO → région → département : 0 = ISO (ou ancien code IGN SBA/SMA), 1 = région
-    (R0x), 2 = département (D9xx)."""
+    """Rang d'un code d'outre-mer dans son territoire : 0 pour le code ISO (ou les
+    anciens codes IGN SBA et SMA), 1 pour la région, 2 pour le département."""
     if term in REGION_TO_ISO:
         return 1
     if term in DROM_CANONICAL and term[0] == "D":
         return 2
-    return 0   # code ISO (GLP, MTQ, SPM…) ou ancien code IGN (SBA, SMA)
+    return 0
 
 
 def _drom_territory(term: str) -> str:
-    """Code ISO canonique du territoire d'un code DROM/COM (clé de regroupement) :
-    D9xx/SBA/SMA → ISO via DROM_CANONICAL, R0x → ISO via REGION_TO_ISO, un code ISO
-    est déjà sa propre clé."""
+    """Code ISO du territoire d'un code d'outre-mer ; un code ISO est son propre
+    territoire."""
     return DROM_CANONICAL.get(term) or REGION_TO_ISO.get(term) or term
 
 
 def _drom_representative(territory: str, present: set) -> str:
-    """Code « représentant » d'un territoire DROM/COM, servant de clé de tri du groupe :
-    le meilleur code présent dans le lot selon la priorité ISO > région > département
-    (à granularité égale, ordre alphabétique). Ex. si GLP, R01 et D971 sont présents,
-    le représentant est GLP (ISO) ; si seuls R02 et D972 le sont, c'est R02 (région)."""
+    """Code qui représente un territoire d'outre-mer dans le tri : le meilleur code
+    présent, ISO puis région puis département. Avec GLP, R01 et D971, c'est GLP ;
+    avec seulement R02 et D972, c'est R02."""
     codes = [z for z in present if _drom_territory(z) == territory] or [territory]
     return min(codes, key=lambda z: (_drom_granularity(z), z))
 
 
 def zone_sort_key(term: str, present: set | None = None,
                   product_id: str | None = None) -> tuple:
-    """Ordre d'affichage des dossiers de territoire :
-      1. national / étendu (FRA, FXX, EUR…) ;
-      2. régions de métropole (R11, R24… triées par numéro) ;
-      3. départements de métropole (D001…D095, dont D02A/D02B, triés par numéro) ;
-      4. DROM / COM, regroupés par territoire (codes côte à côte, ordre interne ISO →
-         région → département), les territoires ordonnés alphabétiquement sur leur code
-         « représentant » = le meilleur code présent, priorité ISO > région > dépt.
-    `present` = ensemble des codes zone du même niveau (fourni par crawl) ; sert à
-    choisir le représentant de chaque territoire. À défaut (appel isolé), le terme
-    lui-même fait office de représentant. Le regroupement DROM/COM se fait via le code
-    ISO canonique (DROM_CANONICAL / REGION_TO_ISO) ; ce tri reste correct que la fusion
-    des DROM (canonicalize_zones) ait eu lieu ou non."""
-    # « FR » est national par défaut, sauf pour les produits où c'est un code de bloc
-    # (ex. LiDAR HD) : il est alors trié comme un bloc ordinaire, pas hissé en tête.
+    """Ordre des dossiers de territoire :
+      1. national ou plus large (FRA, FXX, EUR…) ;
+      2. régions de métropole, par numéro ;
+      3. départements de métropole, par numéro ;
+      4. outre-mer, regroupé par territoire (ISO, puis région, puis département),
+         les territoires étant classés sur leur code représentant.
+    `present` : les codes du même niveau ; sans lui, chaque code se représente seul."""
     national = _NATIONAL_ZONES
     if product_id in _FR_IS_BLOCK_PRODUCTS:
         national = national - {"FR"}
     if term in national:
         return (0, term)
-    # Régions de métropole (les régions DROM R0x sont traitées avec leur territoire).
+    # Les régions d'outre-mer sont triées avec leur territoire.
     if _is_region(term) and term not in REGION_TO_ISO:
         return (1, int(term[1:]), term)
-    # Départements de métropole.
     if _is_metro_dept(term):
         return (2, int(term[1:3]), term)
-    # DROM / COM : les territoires sont ordonnés par leur représentant (alpha, priorité
-    # ISO > région > dépt) ; à l'intérieur d'un territoire, par granularité.
     territory = _drom_territory(term)
     rep = _drom_representative(territory, present) if present else territory
     return (3, rep, _drom_granularity(term), term)
@@ -192,11 +154,9 @@ _RADIOMETRY_RE = re.compile(r"(RVB|IRC)")
 
 
 def radiometry(entry: dict) -> tuple[str, str]:
-    """Radiométrie d'une sous-ressource d'imagerie, lue dans son titre (l'API ne
-    l'expose pas en champ dédié) : « RVB » / « IRC » (naturelles / infrarouge
-    couleur), ou « Graphe de mosaïquage » (produit annexe SHP). (term, label) vide
-    pour tout produit non concerné → le niveau se replie (aucune valeur distincte).
-    Le term sert de nom de dossier ; la résolution (0M20…) reste dans les fichiers."""
+    """Radiométrie d'une sous-ressource d'imagerie, lue dans son titre faute de champ
+    dédié : RVB, IRC ou « Graphe de mosaïquage ». ("", "") pour les autres produits,
+    ce qui replie le niveau."""
     title = entry.get("title") or ""
     m = _RADIOMETRY_RE.search(title)
     if m:
@@ -206,37 +166,29 @@ def radiometry(entry: dict) -> tuple[str, str]:
     return ("", "")
 
 
-# Libellés d'affichage des formats. L'API mélange les conventions : code + expansion
-# redondante (« GPKG (GeoPackage) »), nom seul (« FlatGeoBuf »), code nu (« TIF »),
-# casse basse (« jpeg »), voire deux codes pour un même format (SHP/Shapefile,
-# FGB/FlatGeoBuf, PARQUET/GeoParquet). On fixe ici, format par format, la formulation
-# affichée — sans toucher au code (e["fmt"]), qui reste le nom de dossier et le segment
-# d'URL. La liste des codes possibles est celle du GetCapabilities du service
-# (data.geopf.fr/telechargement/capabilities, <gpf_dl:format term=…>) : ce tableau la
-# couvre entièrement. Un code absent garderait le libellé de l'API (repli).
-#
-# Fusions volontaires (plusieurs codes → un libellé) : sûres car aucun produit du
-# capabilities n'expose deux codes d'un même groupe (donc jamais deux dossiers de même
-# nom). Vérifié le 2026-07-19.
+# Libellé affiché pour chaque code de format de l'API, qui mélange les conventions
+# (« GPKG (GeoPackage) », « TIF », « jpeg », SHP et Shapefile…). Le code reste le nom
+# du dossier ; un code absent garde le libellé de l'API, et le build le signale.
+# Plusieurs codes peuvent partager un libellé : aucun produit n'expose deux codes
+# d'un même format, donc pas de dossiers homonymes.
 FORMAT_LABELS = {
     # Vecteur
     "GPKG": "GeoPackage",
     "SHP": "Shapefile",
-    "Shapefile": "Shapefile",        # alias de SHP (autre convention selon le produit)
+    "Shapefile": "Shapefile",        # alias de SHP
     "FlatGeoBuf": "FlatGeoBuf",
     "FGB": "FlatGeoBuf",             # alias de FlatGeoBuf
     "GeoParquet": "GeoParquet",
     "PARQUET": "GeoParquet",         # alias de GeoParquet
-    "SQL": "SQL",                    # sigle : « Structured Query Language » n'aide pas
+    "SQL": "SQL",
     "GDB": "Geodatabase",
     "PMTILES": "PMTiles",
     "ZIP": "ZIP",
     "HYB": "Format hybride",         # jeu mêlant plusieurs formats
     # Raster
     "TIF": "GeoTIFF",
-    "TIFF": "GeoTIFF",               # même format raster que TIF (codes distincts)
-    # JP2-E080 / E100 : on GARDE le suffixe (E100 = sans perte, E080 = compressé) —
-    # il dit ce qu'on télécharge. jp2 / JPEG200 n'ont pas de variante → JPEG 2000 nu.
+    "TIFF": "GeoTIFF",               # alias de TIF
+    # Suffixe gardé : E100 sans perte, E080 compressé.
     "JP2-E080": "JPEG 2000 (E080)",
     "JP2-E100": "JPEG 2000 (E100)",
     "jp2": "JPEG 2000",
@@ -246,30 +198,23 @@ FORMAT_LABELS = {
     "LAZ": "LAZ",
     "COPC": "COPC",
     # Grille altimétrique
-    "ASC": "ASC",                    # grille ASCII (extension .asc), nom courant
+    "ASC": "ASC",                    # grille ASCII
 }
 
 
 def format_label(entry: dict) -> str:
-    """Libellé d'affichage d'un format : formulation curée (FORMAT_LABELS) si le code
-    y figure, sinon le libellé de l'API tel quel, sinon le code. Ne modifie jamais le
-    code (e["fmt"]) : nom de dossier et segment d'URL restent inchangés. Fonction pure.
-    Sert au niveau de classement « format » (dossier + fil d'Ariane) comme à la colonne
-    « Formats disponibles » des pages de navigation (crawl._group_formats)."""
+    """Libellé affiché d'un format : FORMAT_LABELS, sinon le libellé de l'API, sinon
+    le code."""
     return FORMAT_LABELS.get(entry["fmt"]) or entry["fmt_label"] or entry["fmt"]
 
 
 def uncurated_formats(codes) -> set[str]:
-    """Parmi `codes`, ceux absents de FORMAT_LABELS : ils s'afficheraient avec le
-    libellé brut de l'API (repli). Sert au garde-fou du build, qui les signale pour
-    qu'on ajoute une formulation curée quand le service introduit un nouveau format.
-    Fonction pure."""
+    """Codes absents de FORMAT_LABELS, que le build signale."""
     return {c for c in codes if c and c not in FORMAT_LABELS}
 
 
 # --------------------------------------------------------------------------- #
-# Règles de classement : zone → date d'édition → radiométrie → format.
-# Ordre = ordre des niveaux de dossiers, du plus haut au plus profond.
+# Niveaux de classement, du dossier le plus haut au plus profond.
 # --------------------------------------------------------------------------- #
 GROUP_LEVELS: list[GroupLevel] = [
     GroupLevel(
@@ -319,84 +264,60 @@ GROUP_LEVELS: list[GroupLevel] = [
 
 def surviving_levels(entries: list[dict],
                      levels: list[GroupLevel]) -> list[GroupLevel]:
-    """Niveaux de classement qui subsistent pour ce lot d'`entries` : tout niveau
-    `collapse_when_single` dont les entrées partagent une seule valeur est retiré
-    (dossier inutile). L'ordre relatif des niveaux restants est conservé. Fonction
-    pure — c'est la règle appliquée par crawl._build_grouped."""
+    """Niveaux restants pour ces entrées : un niveau `collapse_when_single` dont
+    toutes les entrées ont la même valeur est retiré."""
     return [lv for lv in levels
             if not (lv.collapse_when_single
                     and len({lv.key(e)[0] for e in entries}) <= 1)]
 
 
 # --------------------------------------------------------------------------- #
-# Fusion des DROM sous codes concurrents.
-# L'API expose certains DROM sous DEUX codes zone : le code département INSEE
-# (D971…) et le code ISO 3166 (GLP…), souvent avec des millésimes disjoints (SHP
-# ancien sous Dxxx, GPKG récents sous ISO). Résultat : le même territoire apparaît
-# deux fois dans le listing. On fusionne les deux sous le code ISO (stable,
-# international, porté par les millésimes récents) — SAUF conflit (une même date
-# d'édition présente sous les deux codes), auquel cas fusionner risquerait de mêler
-# ou d'écraser des livraisons distinctes : on laisse alors les deux dossiers.
+# Fusion des codes d'outre-mer. L'API publie certains territoires sous deux codes
+# (département INSEE D971 et ISO GLP), qui donneraient deux dossiers. On les
+# fusionne sous le code ISO, sauf si une même date existe sous les deux codes.
 # --------------------------------------------------------------------------- #
-DROM_CANONICAL = {          # code zone → code ISO 3166 canonique
+DROM_CANONICAL = {          # code zone : code ISO 3166
     "D971": "GLP",          # Guadeloupe
     "D972": "MTQ",          # Martinique
     "D973": "GUF",          # Guyane
     "D974": "REU",          # La Réunion
     "D976": "MYT",          # Mayotte
     "D975": "SPM",          # Saint-Pierre-et-Miquelon
-    "D977": "BLM",          # Saint-Barthélemy (code département INSEE)
-    "D978": "MAF",          # Saint-Martin (code département INSEE)
-    "SBA": "BLM",           # Saint-Barthélemy (ancien code IGN, millésimes ≤ 2021)
-    "SMA": "MAF",           # Saint-Martin (ancien code IGN, millésimes ≤ 2021)
+    "D977": "BLM",          # Saint-Barthélemy
+    "D978": "MAF",          # Saint-Martin
+    "SBA": "BLM",           # Saint-Barthélemy, ancien code IGN
+    "SMA": "MAF",           # Saint-Martin, ancien code IGN
 }
 
 
-# Codes DROM/COM à 3 chiffres (971…, 988) : sert à reconnaître un « D0971 » comme un
-# « D971 » mal formé (voir _normalize_zone_padding).
+# Numéros des départements d'outre-mer, pour corriger « D0971 » en « D971 ».
 _DROM_COM_DIGITS = {"971", "972", "973", "974", "975", "976", "977", "978",
                     "984", "986", "987", "988"}
 
 
 def _normalize_zone_padding(code: str) -> str:
-    """Corrige un code zone DROM/COM avec un zéro de remplissage parasite : certains
-    produits (ex. OCS GE Artificialisation) exposent « D0971 » — le padding sur 4
-    chiffres appliqué aux départements métropolitains (D001…) déborde sur les codes
-    DROM/COM qui en font naturellement 3. On retire le zéro pour retrouver « D971 »,
-    afin que label, fusion et tri traitent ce doublon comme le code standard. Ne
-    touche qu'au pattern exact « D0<ddd> » où <ddd> est un code DROM/COM connu."""
+    """Retire le zéro en trop de « D0971 » (vu sur OCS GE), pour que ce code soit
+    traité comme « D971 »."""
     if code.startswith("D0") and code[2:] in _DROM_COM_DIGITS:
         return "D" + code[2:]
     return code
 
 
 def canonicalize_zones(entries: list[dict]) -> tuple[list[dict], list[str]]:
-    """Réétiquette la zone des entries portant un code INSEE de DROM (D971…) vers
-    son code ISO canonique (GLP…), UNIQUEMENT quand un vrai doublon existe — c.-à-d.
-    quand le même territoire est présent dans le lot sous plusieurs codes (ex. D971
-    ET GLP) — et sauf conflit (une même date d'édition sous les deux codes). Un code
-    seul dans son territoire (ex. D971 sans GLP, cas BD ORTHO) n'est PAS réétiqueté :
-    rien à fusionner, on préserve le code d'origine. Les codes DROM/COM à zéro de
-    remplissage (« D0971 ») sont d'abord normalisés (« D971 ») pour être dédupliqués
-    avec le code standard. Fonction pure : renvoie de NOUVEAUX dicts, sans muter les
-    entrées d'origine.
+    """Remplace les codes INSEE d'outre-mer (D971…) par leur code ISO (GLP…) quand le
+    même territoire est aussi présent sous un autre code, sauf si une même date
+    d'édition existe sous les deux. Un code seul dans son territoire est gardé.
 
-    Retour : (entries [réétiquetées], conflits) où `conflits` liste les codes INSEE
-    non fusionnés faute d'une date commune, pour journalisation."""
-    # Normalise d'abord les codes à padding parasite (D0971 → D971) sur des copies,
-    # pour que toute la suite (index, fusion, label) voie le code standard.
+    Renvoie (nouvelles entrées, codes non fusionnés faute de date commune) ; les
+    entrées d'origine ne sont pas modifiées."""
     entries = [{**e, "zone": _normalize_zone_padding(e["zone"])} for e in entries]
-    # Dates présentes par code zone (pour détecter les collisions).
     dates: dict[str, set] = {}
-    # Codes distincts présents par territoire (ISO canonique) : sert à ne fusionner
-    # que s'il y a effectivement un doublon (≥ 2 codes pour le même territoire).
     codes_by_territory: dict[str, set] = {}
     for e in entries:
         z = e["zone"]
         dates.setdefault(z, set()).add(e["editionDate"])
-        territory = DROM_CANONICAL.get(z, z)   # ISO canonique (ou le code si non-DROM)
+        territory = DROM_CANONICAL.get(z, z)
         codes_by_territory.setdefault(territory, set()).add(z)
-    # Libellé ISO de référence (celui d'une entry déjà sous le code ISO), s'il existe.
     iso_label = {e["zone"]: e["zone_label"] for e in entries}
 
     conflicts, out = [], []
@@ -404,16 +325,13 @@ def canonicalize_zones(entries: list[dict]) -> tuple[list[dict], list[str]]:
         iso = DROM_CANONICAL.get(e["zone"])
         has_duplicate = iso and len(codes_by_territory[iso]) > 1
         if not has_duplicate:
-            # Aucun autre code pour ce territoire → rien à fusionner : code conservé.
             out.append(e)
         elif dates.get(iso) and (dates[e["zone"]] & dates[iso]):
-            # Une date commune aux deux codes → conflit : on ne fusionne pas.
             conflicts.append(e["zone"])
             out.append(e)
         else:
             merged = dict(e)
             merged["zone"] = iso
-            # Reprendre le libellé ISO si connu ; sinon nettoyer le préfixe INSEE.
             merged["zone_label"] = iso_label.get(iso) or e["zone_label"]
             out.append(merged)
     return out, sorted(set(conflicts))

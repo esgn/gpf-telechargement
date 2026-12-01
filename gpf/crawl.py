@@ -1,17 +1,10 @@
-"""Crawl récursif d'un produit → arborescence de dossiers, chacun avec un
-index.html listant fichiers et sous-dossiers.
+"""Crawl d'un produit : un dossier par flux de l'API, chacun avec son index.html.
 
-Trois aménagements du listing brut de l'API :
-  - les sidecars « .md5 » ne sont pas listés (leur checksum figure déjà en
-    colonne MD5 du fichier associé) ;
-  - une sous-ressource qui se réduit à UNE unité téléchargeable (fichier unique
-    ou volumes d'un même .7z.NNN) est « aplatie » : ses fichiers sont listés
-    directement dans le dossier parent, sans dossier dédié ;
-  - quand les sous-ressources portent zone + format, elles sont classées en
-    zone/date/format, un niveau à valeur unique étant replié.
-
-Le crawl ne produit aucun HTML : il assemble des `rows` et délègue le rendu à
-render.write_page / render.listing_table."""
+Par rapport au listing brut de l'API :
+  - les fichiers « .md5 » ne sont pas listés, leur somme figure dans la colonne MD5 ;
+  - une sous-ressource réduite à un seul fichier (ou aux volumes d'un .7z) est
+    aplatie : ses fichiers sont listés dans le dossier parent ;
+  - des sous-ressources typées zone et format sont rangées selon rules.GROUP_LEVELS."""
 
 from __future__ import annotations
 
@@ -26,40 +19,38 @@ from .model import is_md5_file, last_segment, resource_id, slug
 from .rules import (GROUP_LEVELS, canonicalize_zones, format_label,
                     surviving_levels, unlabeled_zones)
 
-_VOLUME_RE = re.compile(r"^(.*)\.(\d{3,})$")  # « ….7z.001 » → base « ….7z », vol « 001 »
-_DEFAULT_HTTP_WORKERS = 8  # défaut si Ctx n'en reçoit pas (surchargeable via --workers)
-_NOT_FETCHED = object()
+_VOLUME_RE = re.compile(r"^(.*)\.(\d{3,})$")  # « x.7z.001 » : base « x.7z », volume « 001 »
+_DEFAULT_HTTP_WORKERS = 8
+_NOT_FETCHED = object()  # build_dir : listing non préchargé par le parent
 
 
 class FailFast(Exception):
-    """Arrêt immédiat du crawl (--fail-fast) : levé à la 1re erreur fatale, dénoue la
-    récursion jusqu'à run_build. Rien ne sera publié de toute façon (deploy conditionné
-    à la réussite du build), dérouler le reste ne ferait que brûler du temps CI."""
+    """Interrompt le build à la première erreur fatale (--fail-fast)."""
 
 
 class Ctx:
-    """État mutable partagé pendant un build : client, dossier de sortie, méta de
-    page, garde-fou volumétrie, compteurs."""
+    """État partagé pendant un build : client, dossier de sortie, fragments de page
+    communs, compteurs."""
 
     def __init__(self, client: Client, out_dir: str, footer: str, repo_link: str = "",
                  analytics: str = "", max_entries: int = 0,
                  workers: int = _DEFAULT_HTTP_WORKERS, fail_fast: bool = False):
         self.client = client
         self.out_dir = out_dir
-        self.footer = footer          # bloc <footer> HTML pré-rendu (identique partout)
-        self.repo_link = repo_link    # icône GitHub pré-rendue, en haut à droite (idem)
-        self.analytics = analytics    # script de comptage d'audience pré-rendu (idem)
+        # Fragments HTML pré-rendus, identiques sur toutes les pages.
+        self.footer = footer
+        self.repo_link = repo_link
+        self.analytics = analytics
         self.max_entries = max_entries
-        self.workers = workers        # requêtes de crawl en parallèle (throttle global du client)
-        self.fail_fast = fail_fast    # couper au 1er feed mort (cf. fatal)
+        self.workers = workers
+        self.fail_fast = fail_fast
         self.pages = 0
-        self.errors: list[str] = []      # réseau/données : rendent le build fatal
-        self.warnings: list[str] = []    # éditorial : signalés mais non bloquants
+        self.errors: list[str] = []      # font échouer le build
+        self.warnings: list[str] = []    # signalés, sans échec
 
     def fatal(self, msg: str) -> None:
-        """Enregistre une erreur fatale (réseau/données : le site rendu serait
-        incomplet). En fail-fast, la 1re coupe le build sur place ; sinon on collecte
-        pour lister TOUS les feeds cassés en fin de build (fail-at-last, défaut)."""
+        """Enregistre une erreur qui fera échouer le build ; avec --fail-fast, arrête
+        tout de suite."""
         self.errors.append(msg)
         if self.fail_fast:
             raise FailFast(msg)
@@ -83,35 +74,27 @@ def _file_row(entry: dict, feed_updated: str) -> dict:
 
 
 def _dir_row(name: str, href: str, date: str = "") -> dict:
-    """Row d'un sous-dossier de navigation (schéma symétrique de _file_row, consommé
-    par render.listing_table) : pas de taille ni de MD5."""
+    """Ligne d'un sous-dossier dans render.listing_table."""
     return {"name": name, "href": href, "is_dir": True,
             "date": date, "size": None, "md5": None}
 
 
 def _nav_row(name: str, href: str, formats: list[str] | None, size: int | None,
              date: str = "") -> dict:
-    """Row d'un sous-dossier de NAVIGATION (niveau de groupement zone/date/radiométrie,
-    ou dossier famille/série), consommé par render.nav_table : au lieu de la taille/MD5
-    d'un fichier, on décrit ce qui se trouve DESSOUS — les formats disponibles et la
-    taille agrégée. `formats` vaut None quand la colonne n'a pas de sens (page de format,
-    où la ligne EST le format ; ou famille sans métadonnée de format). `date` (Modifié
-    le) n'est renseignée que pour les dossiers famille/série (feeds datés)."""
+    """Ligne d'un dossier de navigation dans render.nav_table : formats disponibles
+    et taille totale de son contenu, plutôt que taille et MD5. `formats` vaut None
+    quand la colonne n'a pas de sens (page d'un format)."""
     return {"name": name, "href": href, "formats": formats, "size": size, "date": date}
 
 
 def _row_sort_key(row: dict):
-    """Ordre d'affichage d'un listing : dossiers d'abord, puis par nom (insensible à
-    la casse). Utilisé partout où l'on trie des rows (dossiers + fichiers/volumes)."""
+    """Dossiers d'abord, puis par nom sans tenir compte de la casse."""
     return (not row["is_dir"], row["name"].lower())
 
 
 def _is_single_unit(file_entries: list[tuple[dict, str]]) -> bool:
-    """Vrai si `file_entries` forme UNE unité téléchargeable : un fichier unique,
-    ou les volumes d'un même fichier découpé (X.7z.001, X.7z.002…), qui partagent
-    la même base et ne diffèrent que par le suffixe « .NNN ». Un vrai dossier
-    multi-fichiers (jeu shapefile .shp/.dbf/.shx, tuiles…) a des bases différentes
-    → False. Sert à l'aplatissement."""
+    """Vrai si ces fichiers forment une seule unité à télécharger : un fichier, ou
+    les volumes d'un même fichier découpé (X.7z.001, X.7z.002…)."""
     if len(file_entries) <= 1:
         return len(file_entries) == 1
     bases = set()
@@ -124,48 +107,37 @@ def _is_single_unit(file_entries: list[tuple[dict, str]]) -> bool:
 
 
 def _descend(crumbs, label):
-    """Fil d'Ariane pour un sous-dossier : chaque crumb existant recule d'un cran
-    (up + 1), et le sous-dossier devient la page courante (up = 0)."""
+    """Fil d'Ariane d'un sous-dossier : chaque niveau existant recule d'un cran."""
     return [(lbl, up + 1) for lbl, up in crumbs] + [(label, 0)]
 
 
 def build_dir(ctx: Ctx, feed_url: str, fs_dir: str, crumbs, depth: int,
               fetched=_NOT_FETCHED):
-    """Construit le dossier de `feed_url` et renvoie comment le parent doit le lister :
-      ("files", rows) → aplati : le parent liste directement ce(s) fichier(s) ;
-      ("dir",  None)  → un dossier a été écrit ; le parent liste un lien de dossier.
-    crumbs : fil d'Ariane [(label, up)] du dossier courant (cf. render.breadcrumb).
-    depth : 1 = ressource, 2 = sous-ressource, …
+    """Construit le dossier de `feed_url` et dit au parent comment le lister :
+      ("files", rows) : dossier aplati, le parent liste ces fichiers ;
+      ("dir", None) : dossier écrit, le parent liste un lien vers lui.
+    `crumbs` : fil d'Ariane [(libellé, crans à remonter)] ; `depth` : 1 pour la
+    ressource du produit ; `fetched` : listing déjà récupéré par le parent.
 
-    La récursion build_dir → _write_dir/_build_grouped → build_dir gère une
-    imbrication de feeds de profondeur QUELCONQUE, mais c'est défensif : l'API GPF
-    est plate en pratique (ressource → sous-ressources → fichiers, soit depth 2).
-    Sondé sur les 52 produits du catalogue, aucun sous-feed n'en contient d'autres
-    — le cas « ressource → sous-ressource → sous-sous-ressource » ne se présente
-    pas. La profondeur visible du site (zone/date/format) vient de _build_grouped
-    qui éclate la LISTE PLATE des sous-ressources, non d'une descente dans des feeds
-    imbriqués : c'est donc _build_grouped, et non ce _write_dir récursif, qui est le
-    chemin courant."""
+    La récursion accepte toute profondeur, mais l'API n'a en pratique que deux
+    niveaux : la profondeur visible du site vient de _build_grouped."""
     got = ctx.client.all_entries(feed_url) if fetched is _NOT_FETCHED else fetched
     if got is None:
-        # Feed inaccessible : le CI est de toute façon rendu rouge en fin de build
-        # (cf. run_build), donc rien n'est publié. On écrit une page de secours pour
-        # laisser un site cohérent en dev, sans réutiliser d'ancien contenu.
+        # Page de secours ; le build échouera, donc rien ne sera publié.
         ctx.write_page(fs_dir, crumbs[-1][0], render.unavailable_body(feed_url),
-                      render.breadcrumb(crumbs))
+                       render.breadcrumb(crumbs))
         ctx.fatal(f"{crumbs[-1][0]} : feed inaccessible ({feed_url})")
         return ("dir", None)
     total, feed_updated, entries, complete = got
     if not complete:
-        # Listing partiel (page intermédiaire échouée) : on publie ce qu'on a mais
-        # on le signale comme fatal, pour ne pas publier un dossier tronqué.
+        # On écrit ce qu'on a, mais le build échouera.
         log(f"  ! {crumbs[-1][0]} : listing partiel (une page a échoué)")
         ctx.fatal(f"{crumbs[-1][0]} : listing partiel ({feed_url})")
 
     if ctx.max_entries and total > ctx.max_entries:
         log(f"  ~ {crumbs[-1][0]} : trop volumineux ({total} entrées), non déplié")
         ctx.write_page(fs_dir, crumbs[-1][0], render.oversized_body(feed_url, total),
-                      render.breadcrumb(crumbs))
+                       render.breadcrumb(crumbs))
         prune_subdirs(fs_dir, keep=())
         return ("dir", None)
 
@@ -174,29 +146,26 @@ def build_dir(ctx: Ctx, feed_url: str, fs_dir: str, crumbs, depth: int,
              if not e["is_dir"] and not is_md5_file(e["href"], e["title"])]
     dir_listings = _fetch_dirs(ctx, dirs)
 
-    # Aplatissement (depth ≥ 2 : on garde toujours un dossier par ressource niveau 1).
+    # Aplatissement, jamais pour la ressource du produit elle-même.
     if depth >= 2 and not dirs and _is_single_unit(files):
         return ("files", [_file_row(e, fu) for e, fu in files])
 
-    # Classement zone/date/format si toutes les sous-ressources sont ainsi typées.
+    # Rangement zone/date/format si toutes les sous-ressources sont typées.
     if not files and dirs and all(e["zone"] and e["fmt"] for e in dirs):
-        # Zones que l'API livre SANS libellé (SBA, SMA, D986…) : on leur applique un
-        # repli d'affichage (ZONE_LABELS / fusion DROM), mais on journalise ICI le
-        # fichier amont concerné, pour pouvoir le remonter au producteur.
+        # Zones que l'API ne nomme pas : signalées pour remonter le problème au
+        # producteur.
         for e in unlabeled_zones(dirs):
             log(f"  ⚠ {crumbs[-1][0]} : zone « {e['zone']} » sans libellé API "
                 f"→ ex. {e['title'] or last_segment(e['href'])} ({e['href']})")
             ctx.warnings.append(f"{crumbs[-1][0]} : zone {e['zone']} sans libellé API "
                                 f"(ex. {e['href']})")
-        # Fusion des DROM sous codes concurrents (D971→GLP…) hors conflit de date.
         dirs, conflicts = canonicalize_zones(dirs)
         for code in conflicts:
             log(f"  ~ {crumbs[-1][0]} : {code} non fusionné "
                 f"(date en conflit avec son code ISO)")
             ctx.warnings.append(f"{crumbs[-1][0]} : zone {code} non fusionnée "
                                 f"(date en conflit avec son code ISO)")
-        # id du produit (dernier segment du feed .../resource/<id>) : donne le contexte
-        # au tri des zones (ex. « FR » = bloc et non national pour le LiDAR HD).
+        # L'id du produit influe sur le tri des zones (rules.zone_sort_key).
         _build_grouped(ctx, fs_dir, crumbs, dirs, GROUP_LEVELS, depth,
                        product_id=last_segment(feed_url), dir_listings=dir_listings)
         return ("dir", None)
@@ -206,22 +175,15 @@ def build_dir(ctx: Ctx, feed_url: str, fs_dir: str, crumbs, depth: int,
 
 
 def _fetch_dirs(ctx: Ctx, dirs: list[dict]) -> dict[str, object]:
-    """Récupère le contenu COMPLET de chaque sous-feed (toutes pages, toutes entrées),
-    en parallèle sur `ctx.workers`, sous le throttle global du client. La récursion
-    (_write_dir / _build_grouped) réutilise ensuite ces listings via `fetched=…` au
-    lieu de refetcher : le seul rôle de cette fonction est donc de PARALLÉLISER la
-    récupération des sous-feeds frères, que la descente ferait sinon une par une.
+    """Récupère en parallèle les listings complets des sous-flux de `dirs`, indexés
+    par href, pour que la descente les réutilise au lieu de les lire un par un.
 
-    En fail-fast, on inspecte les résultats À MESURE : un sous-feed mort ici est une
-    erreur fatale ACQUISE — la descente l'enregistrerait telle quelle (build_dir avec
-    `fetched=None`). L'acter tout de suite est ce qui rend l'option utile : sur un gros
-    produit ce préchargement porte des MILLIERS de frères, et attendre son terme pour
-    constater la fatalité, c'est attendre des heures pour un build déjà condamné."""
+    Avec --fail-fast, un sous-flux inaccessible arrête tout dès qu'il est connu : sur
+    un gros produit, attendre la fin du préchargement prendrait des heures."""
     if len(dirs) < 2:
         return {}
     workers = min(ctx.workers, len(dirs))
-    # Ces appels tournent DANS le pool de largeur : chacun pagine son sous-feed en
-    # série (parallel=False) pour ne pas imbriquer un 2e pool (cf. all_entries).
+    # parallel=False : pas de second pool de threads pour les pages de chaque sous-flux.
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {executor.submit(ctx.client.all_entries, e["href"],
                                    parallel=False): e
@@ -231,33 +193,19 @@ def _fetch_dirs(ctx: Ctx, dirs: list[dict]) -> dict[str, object]:
             entry = futures[future]
             listings[entry["href"]] = future.result()
             if listings[entry["href"]] is None and ctx.fail_fast:
-                # cancel_futures : abandonne les prefetch encore EN FILE. Sans lui, la
-                # sortie du `with` les exécuterait quand même (shutdown wait=True) —
-                # soit des heures de crawl après la décision d'arrêter. Les ≤ workers
-                # requêtes en VOL, elles, ne sont pas interruptibles : le pool joint
-                # ses threads, d'où un dernier délai borné par leurs essais restants.
+                # Annule les préchargements en attente ; ceux en cours vont au bout.
                 executor.shutdown(wait=False, cancel_futures=True)
-                # Libellé : la sous-ressource elle-même. Le fil d'Ariane que la descente
-                # aurait donné (souvent le groupe : « 2025-07-15 ») n'existe pas encore,
-                # le regroupement zone/date/format n'ayant lieu qu'APRÈS ce
-                # préchargement. Le href, lui, identifie le feed dans les deux cas.
+                # Le fil d'Ariane n'existe pas encore ici : on nomme la sous-ressource.
                 ctx.fatal(f"{entry['title'] or resource_id(entry)} : "
                           f"feed inaccessible ({entry['href']})")
         return listings
 
 
 def _write_dir(ctx, fs_dir, crumbs, dirs, files, depth, dir_listings=None):
-    """Écrit un dossier : fichiers directs + sous-dossiers récursifs (avec aplatissement
-    des enfants mono-unité), puis purge les dossiers obsolètes. Deux rendus selon le
-    contenu :
-      - dossier de NAVIGATION pur (que des sous-dossiers, aucun fichier — famille/série
-        non typée zone/format, ex. « cartes anciennes ») → nav_table, avec taille agrégée
-        et formats disponibles quand ils existent, date « Modifié le » conservée ;
-      - dès qu'il y a des fichiers → listing de fichiers classique (listing_table).
-    La taille d'un sous-dossier est sommée depuis son feed déjà récupéré (dir_listings) :
-    exact quand une sous-ressource est un feed de fichiers (cas courant, API plate) ;
-    pour une famille à structure plus profonde, la taille retombe à None → colonne
-    masquée (jamais de total faux)."""
+    """Écrit un dossier : ses fichiers et ses sous-dossiers (construits
+    récursivement, aplatis s'ils n'ont qu'une unité), puis supprime les
+    sous-dossiers obsolètes. Un dossier qui ne contient que des sous-dossiers est
+    rendu avec nav_table (formats et taille totale), sinon avec listing_table."""
     dir_listings = dir_listings or {}
     file_rows = [_file_row(e, fu) for e, fu in files]
     dir_entries = []
@@ -269,7 +217,7 @@ def _write_dir(ctx, fs_dir, crumbs, dirs, files, depth, dir_listings=None):
                                   _descend(crumbs, name), depth + 1,
                                   fetched=dir_listings.get(e["href"], _NOT_FETCHED))
         if kind == "files":
-            file_rows.extend(payload)          # enfant aplati → ses fichiers remontent
+            file_rows.extend(payload)          # enfant aplati : ses fichiers remontent
         else:
             kept.add(child)
             dir_entries.append((name, child, e))
@@ -288,27 +236,18 @@ def _write_dir(ctx, fs_dir, crumbs, dirs, files, depth, dir_listings=None):
 
 
 def _group_formats(entries: list[dict]) -> list[str]:
-    """Libellés de format distincts présents sous un groupe (zone, date…), triés pour
-    un affichage stable. Alimente la colonne « Formats disponibles » des pages de
-    navigation (render.nav_table) : annoncer d'emblée ce qu'on trouvera plus bas plutôt
-    que d'avoir à y descendre. Libellés curés via rules.format_label (mêmes formulations
-    que les dossiers de format). Déduplication sur le LIBELLÉ affiché : deux codes fondus
-    sous un même nom (ex. TIF et TIFF → GeoTIFF) ne s'affichent qu'une fois. Fonction
-    pure."""
+    """Libellés de format distincts d'un groupe, triés, pour la colonne « Formats
+    disponibles »."""
     return sorted({format_label(e) for e in entries if e["fmt"]}, key=str.lower)
 
 
 def _group_bytes(entries: list[dict], dir_listings: dict) -> int | None:
-    """Taille agrégée d'un groupe (zone, date…) : somme des tailles des fichiers de
-    toutes ses sous-ressources. Les listings ont déjà été récupérés par _fetch_dirs
-    (aucune requête réseau ici) ; on additionne les `length` connues, en excluant les
-    sidecars .md5 et d'éventuels sous-dossiers. Renvoie None si aucune taille n'est
-    disponible (sous-ressource non pré-chargée, ou `length` absente du feed) — la
-    cellule reste alors vide plutôt que d'annoncer un total faux. Fonction pure."""
+    """Taille totale des fichiers d'un groupe, d'après les listings préchargés. None
+    si aucune taille n'est connue : mieux vaut une case vide qu'un total faux."""
     total, seen = 0, False
     for e in entries:
         got = dir_listings.get(e["href"])
-        if not got:                       # None (feed inaccessible) ou absent du cache
+        if not got:                       # flux inaccessible ou non préchargé
             continue
         _total, _updated, sub_entries, _complete = got
         for f in sub_entries:
@@ -322,34 +261,26 @@ def _group_bytes(entries: list[dict], dir_listings: dict) -> int | None:
 
 def _build_grouped(ctx, fs_dir, crumbs, entries, levels, depth, product_id=None,
                    dir_listings=None):
-    """Classe `entries` selon `levels` (règles rules.GROUP_LEVELS) : un sous-dossier
-    par valeur de term. Tout niveau `collapse_when_single` dont les entrées
-    partagent une seule valeur est retiré, où qu'il soit dans la hiérarchie (pas de
-    dossier inutile). Quand aucun niveau ne reste, les sous-ressources sont écrites
-    directement. `product_id` (id du produit racine) est transmis au tri des niveaux
-    pour d'éventuels cas dépendant du produit (cf. rules.zone_sort_key)."""
+    """Range `entries` dans un sous-dossier par valeur du premier niveau de `levels`,
+    puis recommence avec les niveaux suivants. Les niveaux à valeur unique sont
+    d'abord retirés (rules.surviving_levels). `product_id` sert au tri des zones."""
     levels = surviving_levels(entries, levels)
     dir_listings = dir_listings or {}
     if not levels:
-        # Une seule sous-ressource au bout du classement : son dossier porterait un
-        # nom brut (id API : « …__FLATGEOBUF…_FRA_2026-01-01 ») entièrement redondant
-        # avec le chemin zone/date/format déjà parcouru. On la crawle directement
-        # dans le dossier courant : ses fichiers (mono-unité OU multi-couches .fgb)
-        # remontent d'un cran, sans dossier intermédiaire.
+        # Une seule sous-ressource au bout du rangement : son nom d'API serait
+        # redondant avec le chemin parcouru, on liste son contenu ici.
         if len(entries) == 1 and entries[0]["is_dir"]:
             kind, payload = build_dir(ctx, entries[0]["href"], fs_dir, crumbs,
                                       depth + 1,
                                       fetched=dir_listings.get(entries[0]["href"],
                                                              _NOT_FETCHED))
             if kind == "files":
-                # SR mono-unité (ex. les volumes d'un .7z) : build_dir n'a rien
-                # écrit et renvoie les fichiers dans l'ordre du flux (non trié). On
-                # les trie comme _write_dir (dossiers d'abord, puis par nom) pour que
-                # les volumes .7z.001, .002… ressortent dans l'ordre.
+                # Aplatie : build_dir n'a rien écrit. On trie pour remettre les
+                # volumes .7z dans l'ordre.
                 payload.sort(key=_row_sort_key)
                 _emit(ctx, fs_dir, crumbs, payload)
                 prune_subdirs(fs_dir, keep=())
-            # kind == "dir" : build_dir a déjà écrit fs_dir (listing multi-fichiers).
+            # Sinon, build_dir a déjà écrit fs_dir.
             return
         _write_dir(ctx, fs_dir, crumbs, entries, [], depth, dir_listings=dir_listings)
         return
@@ -362,9 +293,6 @@ def _build_grouped(ctx, fs_dir, crumbs, entries, levels, depth, product_id=None,
         groups.setdefault(term, []).append(e)
 
     used, rows = set(), []
-    # sort_key reçoit aussi l'ensemble des terms du niveau : certains tris en
-    # dépendent (ex. zone : le représentant d'un territoire DROM dépend des codes
-    # ISO/région/dépt présents dans ce lot). cf. rules.GroupLevel.sort_key.
     present = set(groups)
     for term in sorted(groups, key=lambda t: level.sort_key(t, present, product_id),
                        reverse=level.reverse):
@@ -374,21 +302,17 @@ def _build_grouped(ctx, fs_dir, crumbs, entries, levels, depth, product_id=None,
         _build_grouped(ctx, os.path.join(fs_dir, sslug),
                        _descend(crumbs, label), grp, levels[1:], depth + 1,
                        product_id=product_id, dir_listings=dir_listings)
-        # Page de navigation : formats disponibles (sauf sur le niveau format lui-même,
-        # où la ligne EST le format) + taille agrégée, tous deux calculés sur le groupe.
+        # Pas de colonne formats sur le niveau format lui-même.
         formats = None if level.name == "format" else _group_formats(grp)
         rows.append(_nav_row(label, sslug + "/", formats,
                              _group_bytes(grp, dir_listings)))
-    # rows suit déjà l'ordre du niveau ; nav_table (et non listing_table) : ces lignes
-    # sont des dossiers de groupement, décrits par formats + taille, pas des fichiers.
     _emit(ctx, fs_dir, crumbs, rows, table=render.nav_table)
     prune_subdirs(fs_dir, keep={r["href"].rstrip("/") for r in rows})
 
 
 def _emit(ctx, fs_dir, crumbs, rows, *, table=render.listing_table):
-    """Écrit le index.html d'un dossier : fil d'Ariane, remontée, table. `table` est le
-    rendu de listing employé : render.listing_table pour des fichiers (défaut),
-    render.nav_table pour un niveau de navigation (groupement zone/date/…)."""
+    """Écrit le index.html d'un dossier : lien vers le parent, puis la table
+    (listing_table par défaut, nav_table pour un niveau de rangement)."""
     body = ""
     if len(crumbs) > 1:
         body += '<a class="up" href="../">↑ Dossier parent</a>'
@@ -397,9 +321,8 @@ def _emit(ctx, fs_dir, crumbs, rows, *, table=render.listing_table):
 
 
 def prune_subdirs(fs_dir: str, keep) -> None:
-    """Supprime les sous-dossiers de fs_dir absents de `keep` (obsolètes au rebuild :
-    sous-ressources aplaties, disparues, repliées ; ou thèmes retirés, cf. build).
-    `keep` : tout itérable de noms de sous-dossiers à conserver."""
+    """Supprime les sous-dossiers de `fs_dir` absents de `keep`, restes d'un build
+    précédent."""
     keep = set(keep)
     try:
         names = os.listdir(fs_dir)
