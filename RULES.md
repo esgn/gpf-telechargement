@@ -16,7 +16,7 @@ seul endroit, éditable) et **appliquées par [`gpf/crawl.py`](gpf/crawl.py)**. 
 ### 1.1 — Un dossier par produit
 Chaque produit inclus a son propre dossier de téléchargement, jamais aplati, même
 s'il ne contient qu'une sous-ressource (uniformité de navigation).
-→ [`crawl.py`](gpf/crawl.py) `build_dir` (aplatissement conditionné à `depth ≥ 2`).
+→ [`crawl.py`](gpf/crawl.py) `crawl_product` (`_plan` avec `flatten=False`).
 
 ### 1.2 — Classement zone → date → radiométrie → format
 Quand toutes les sous-ressources portent une zone **et** un format, elles sont
@@ -29,7 +29,7 @@ Le niveau **radiométrie** ne concerne que l'imagerie (BD ORTHO…) : il sépare
 information n'est pas exposée en champ par l'API — elle est lue dans le titre de la
 sous-ressource. Comme tout niveau à valeur unique, il est replié (§1.3) : pour un
 produit sans radiométrie (tout le reste), il disparaît automatiquement.
-→ [`rules.py`](gpf/rules.py) `GROUP_LEVELS`, `radiometry` ; [`crawl.py`](gpf/crawl.py) `_build_grouped`.
+→ [`rules.py`](gpf/rules.py) `GROUP_LEVELS`, `radiometry` ; [`crawl.py`](gpf/crawl.py) `_grouped`.
 
 ### 1.3 — Repli des niveaux à valeur unique
 Un niveau de classement qui n'offre **aucun choix** (une seule valeur pour toutes
@@ -60,7 +60,7 @@ fichier, ou tout un jeu de couches — ex. les 18 `*.fgb` de FlatGeoBuf) est lis
 **directement** dans le dossier de format. Le dossier de sous-ressource porterait
 sinon un nom brut d'API (`…__FLATGEOBUF_WGS84G_FRA_2026-01-01/`) entièrement
 redondant avec le chemin `zone/date/format` déjà parcouru.
-→ [`crawl.py`](gpf/crawl.py) `_build_grouped` (branche `if not levels` : SR unique).
+→ [`crawl.py`](gpf/crawl.py) `_grouped` (branche `if not levels` : SR unique).
 _Exemple : `ADMIN-EXPRESS-COG-CARTO/FRA/2026-01-01/FlatGeoBuf/` liste directement les
 couches, au lieu d'un dossier `…__FLATGEOBUF…_FRA_2026-01-01/` intermédiaire._
 
@@ -112,7 +112,7 @@ Les dossiers de millésime sont classés du plus récent au plus ancien.
 ### 2.3 — Dossier ordinaire : dossiers d'abord, puis fichiers, alphabétique
 Dans un dossier non classé zone/date/format, les sous-dossiers sont listés avant les
 fichiers, chaque groupe trié par nom.
-→ [`crawl.py`](gpf/crawl.py) `_write_dir`.
+→ [`crawl.py`](gpf/crawl.py) `_listing`.
 
 ---
 
@@ -176,7 +176,7 @@ Un dossier dépassant un seuil configurable (`max_entries`) n'est pas déplié ;
 page de renvoi pointe vers le flux de téléchargement. Le défaut du code est 0
 (illimité), mais la configuration livrée (`catalogue.jsonc`, bloc `site`) fixe le seuil
 à 50000 : le garde-fou est donc actif en pratique.
-→ [`crawl.py`](gpf/crawl.py) `build_dir`.
+→ [`crawl.py`](gpf/crawl.py) `_oversized`.
 
 ### 4.4 — Doublons de ressources API : on garde la plus complète
 Quand l'API expose deux ressources qui décrivent le même produit, on ne référence

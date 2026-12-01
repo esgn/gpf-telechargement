@@ -13,8 +13,8 @@ from gpf.api import Listing
 from gpf.markdown import split_sections, to_html
 from gpf.catalogue import (CatalogueError, Product, load_catalogue,
                            strip_json_comments)
-from gpf.crawl import (Ctx, FailFast, _fetch_dirs, _group_bytes, _group_formats,
-                       _is_single_unit, _row_sort_key)
+from gpf.crawl import (Ctx, FailFast, Feed, _fetch, _fetch_dirs, _group_bytes,
+                       _group_formats, _is_single_unit, _plan, _row_sort_key)
 from gpf.rules import (GROUP_LEVELS, canonicalize_zones, surviving_levels,
                        zone_label, zone_sort_key)
 from gpf.model import (Entry, fmt_date, fmt_datetime, human_size, is_md5, is_md5_file,
@@ -202,7 +202,7 @@ class TestAtom(unittest.TestCase):
 
 class TestCrawlHelpers(unittest.TestCase):
     def _f(self, name):
-        return (Entry(title=name, href="https://x/" + name), "")
+        return Entry(title=name, href="https://x/" + name)
 
     def test_single_unit(self):
         self.assertTrue(_is_single_unit([self._f("a.7z")]))
@@ -215,7 +215,7 @@ class TestCrawlHelpers(unittest.TestCase):
     def test_row_sort_orders_multipart_volumes(self):
         # Un lot de volumes .7z.NNN arrivant en désordre du flux doit se trier en
         # 001..006 : c'est l'invariant appliqué à l'aplatissement d'une sous-ressource
-        # mono-unité (crawl._build_grouped) comme au listing ordinaire (_write_dir).
+        # mono-unité (crawl._grouped) comme au listing ordinaire (crawl._listing).
         rows = [render.ListingRow(f"x.7z.{n:03d}", "") for n in (6, 2, 1, 4, 5, 3)]
         rows.sort(key=_row_sort_key)   # la vraie fonction de production, pas une copie
         self.assertEqual([r.name for r in rows],
@@ -241,24 +241,30 @@ class TestCrawlHelpers(unittest.TestCase):
                    Entry(fmt="TIFF", fmt_label="TIFF (Tagged Image File Format)")]
         self.assertEqual(_group_formats(entries), ["GeoTIFF"])
 
+    @staticmethod
+    def _parent(*children):
+        # flux parent dont les sous-flux `children` sont déjà lus.
+        return Feed("https://x", Listing(len(children), "", [], True),
+                    {c.url: c for c in children})
+
     def test_group_bytes_sums_excluding_md5_and_dirs(self):
-        # deux sous-ressources dont les listings sont déjà en cache (après _fetch_dirs).
-        dir_listings = {
-            "https://x/a": Listing(0, "", [self._sr_file("a.gpkg", 1000),
-                                           self._sr_file("a.gpkg.md5", 32),      # exclu
-                                           Entry(href="https://x/sub", title="sub",
-                                                 is_dir=True)], True),           # exclu
-            "https://x/b": Listing(0, "", [self._sr_file("b.gpkg", 2000)], True),
-        }
+        parent = self._parent(
+            Feed("https://x/a", Listing(0, "", [
+                self._sr_file("a.gpkg", 1000),
+                self._sr_file("a.gpkg.md5", 32),                                   # exclu
+                Entry(href="https://x/sub", title="sub", is_dir=True)], True)),   # exclu
+            Feed("https://x/b", Listing(0, "", [self._sr_file("b.gpkg", 2000)], True)))
         entries = [Entry(href="https://x/a"), Entry(href="https://x/b")]
-        self.assertEqual(_group_bytes(entries, dir_listings), 3000)
+        self.assertEqual(_group_bytes(entries, parent), 3000)
 
     def test_group_bytes_none_when_unknown(self):
-        # sous-ressource absente du cache (non pré-chargée) → aucune taille → None.
-        self.assertIsNone(_group_bytes([Entry(href="https://x/missing")], {}))
-        # présente mais toutes les `length` absentes du feed → None (cellule vide).
-        dl = {"https://x/a": Listing(0, "", [self._sr_file("a.tif", None)], True)}
-        self.assertIsNone(_group_bytes([Entry(href="https://x/a")], dl))
+        # sous-ressource inaccessible : aucune taille, None.
+        parent = self._parent(Feed("https://x/a", None))
+        self.assertIsNone(_group_bytes([Entry(href="https://x/a")], parent))
+        # lue, mais toutes les `length` absentes du feed : None (cellule vide).
+        parent = self._parent(
+            Feed("https://x/a", Listing(0, "", [self._sr_file("a.tif", None)], True)))
+        self.assertIsNone(_group_bytes([Entry(href="https://x/a")], parent))
 
     def test_format_label_curated_and_fallback(self):
         from gpf.rules import format_label
@@ -433,7 +439,7 @@ class TestCrawlHelpers(unittest.TestCase):
 
     @staticmethod
     def _sorted(codes):
-        # reproduit ce que fait crawl._build_grouped : sort_key reçoit l'ensemble
+        # reproduit ce que fait crawl._grouped : sort_key reçoit l'ensemble
         # des terms présents (pour choisir le représentant de chaque territoire DROM).
         present = set(codes)
         return sorted(codes, key=lambda t: zone_sort_key(t, present))
@@ -1418,8 +1424,8 @@ class TestFailFast(unittest.TestCase):
                 Entry(href="mort", title="SR morte"),
                 Entry(href="vivant-2", title="SR 2")]
         feeds = {"vivant-1": (0, "", [], True), "vivant-2": (0, "", [], True)}
-        # défaut : le préchargement va au bout, le None est rendu tel quel à la descente
-        # (c'est build_dir qui actera la fatalité, avec son fil d'Ariane).
+        # défaut : la lecture va au bout, le None est rendu tel quel
+        # (c'est _plan qui actera la fatalité, avec son fil d'Ariane).
         ctx = Ctx(_FakeClient(feeds), ".", footer="")
         got = _fetch_dirs(ctx, dirs)
         self.assertEqual(set(got), {"vivant-1", "mort", "vivant-2"})
@@ -1432,12 +1438,86 @@ class TestFailFast(unittest.TestCase):
             _fetch_dirs(ctx, dirs)
         self.assertEqual(ctx.errors, ["SR morte : feed inaccessible (mort)"])
 
-    def test_fetch_dirs_single_dir_not_prefetched(self):
-        # < 2 frères : pas de préchargement du tout, donc rien à acter ici (la fatalité
-        # est décidée à la descente). Vrai aussi en fail-fast.
+    def test_fetch_dirs_single_dir_read_alone(self):
+        # un seul sous-flux : lu seul, sans pool de threads. _fetch_dirs n'acte rien,
+        # même en fail-fast : c'est _fetch qui le fait.
         ctx = Ctx(_FakeClient({}), ".", footer="", fail_fast=True)
-        self.assertEqual(_fetch_dirs(ctx, [Entry(href="mort", title="x")]), {})
+        self.assertEqual(_fetch_dirs(ctx, [Entry(href="mort", title="x")]), {"mort": None})
         self.assertEqual(ctx.errors, [])
+
+    def test_fetch_fail_fast_stops_on_partial_subfeed(self):
+        feeds = {"R": (1, "", [Entry(href="R/a", title="A", is_dir=True)], True),
+                 "R/a": (5, "", [], False)}                     # listing partiel
+        ctx = Ctx(_FakeClient(feeds), ".", footer="", fail_fast=True)
+        with self.assertRaises(FailFast):
+            _fetch(ctx, "R", "P", ctx.client.all_entries("R"))
+        self.assertEqual(ctx.errors, ["A : listing partiel (R/a)"])
+
+    def test_fetch_does_not_descend_oversized_feed(self):
+        feeds = {"R": (3, "", [Entry(href="R/a", is_dir=True)], True)}
+        ctx = Ctx(_FakeClient(feeds), ".", footer="", max_entries=2)
+        self.assertEqual(_fetch(ctx, "R", "P", ctx.client.all_entries("R")).children, {})
+
+
+class TestCrawlPlan(unittest.TestCase):
+    """Décisions du crawl (_plan) sur des flux construits à la main, sans réseau."""
+
+    @staticmethod
+    def _feed(url, entries, children=()):
+        return Feed(url, Listing(len(entries), "2026-01-01", entries, True),
+                    {c.url: c for c in children})
+
+    @staticmethod
+    def _sr(name, **typed):
+        return Entry(href=f"R/{name}", id=f"R/{name}", title=f"SR {name}", is_dir=True,
+                     **typed)
+
+    def _plan_root(self, root, ctx=None):
+        return _plan(ctx or Ctx(_FakeClient({}), ".", footer=""), root,
+                     [("Produit", 0)], flatten=False)
+
+    def test_single_file_subresource_is_flattened(self):
+        # SR « a » : un seul fichier, listé dans la page du produit ; SR « b » : deux
+        # fichiers distincts, gardée comme dossier.
+        a = self._feed("R/a", [Entry(href="R/a/a.7z", title="a.7z")])
+        b = self._feed("R/b", [Entry(href="R/b/x.shp", title="x.shp"),
+                               Entry(href="R/b/x.dbf", title="x.dbf")])
+        folder = self._plan_root(self._feed("R", [self._sr("a"), self._sr("b")], [a, b]))
+        self.assertEqual(list(folder.subdirs), ["b"])
+        self.assertIn(">a.7z</a>", folder.body)
+        self.assertIn('href="b/"', folder.body)
+
+    def test_typed_subresources_grouped_by_zone(self):
+        # une SR par zone, même date et même format : un dossier par zone, qui liste
+        # directement le fichier de sa SR (son nom d'API serait redondant).
+        def typed(zone):
+            return self._sr(zone, zone=zone, zone_label=f"{zone} nom", fmt="GPKG",
+                            edition="2026-01-01")
+        leaves = [self._feed(f"R/{z}", [Entry(href=f"R/{z}/{z}.7z", title=f"{z}.7z")])
+                  for z in ("GLP", "FXX")]
+        folder = self._plan_root(self._feed("R", [typed("GLP"), typed("FXX")], leaves))
+        self.assertEqual(list(folder.subdirs), ["FXX", "GLP"])    # national d'abord
+        self.assertIn("FXX nom", folder.body)
+        self.assertEqual(folder.subdirs["FXX"].subdirs, {})
+        self.assertIn(">FXX.7z</a>", folder.subdirs["FXX"].body)
+
+    def test_single_subfolder_shows_its_size(self):
+        # un seul sous-dossier (deux fichiers distincts, donc non aplati) : sa taille
+        # totale figure dans la table du produit.
+        a = self._feed("R/a", [Entry(href="R/a/x.shp", title="x.shp", length=1024),
+                               Entry(href="R/a/x.dbf", title="x.dbf", length=1024)])
+        folder = self._plan_root(self._feed("R", [self._sr("a")], [a]))
+        self.assertIn("<th>Taille</th>", folder.body)
+        self.assertIn("2.0 Kio", folder.body)
+
+    def test_unreadable_subresource_gets_fallback_page(self):
+        ok = self._feed("R/y", [Entry(href="R/y/1.7z", title="1.7z"),
+                                Entry(href="R/y/2.zip", title="2.zip")])
+        ctx = Ctx(_FakeClient({}), ".", footer="")
+        folder = self._plan_root(self._feed("R", [self._sr("x"), self._sr("y")],
+                                            [Feed("R/x", None), ok]), ctx)
+        self.assertFalse(folder.subdirs["x"].prune)      # page de secours, rien supprimé
+        self.assertEqual(ctx.errors, ["SR x : feed inaccessible (R/x)"])
 
 
 if __name__ == "__main__":

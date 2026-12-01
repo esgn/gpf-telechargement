@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from gpf import cloud, render
 from gpf.api import Client, fetch_capabilities, log
 from gpf.catalogue import Catalogue, CatalogueError, load_catalogue
-from gpf.crawl import Ctx, FailFast, build_dir, prune_subdirs
+from gpf.crawl import Ctx, FailFast, crawl_product, prune_subdirs
 from gpf.markdown import split_sections, to_html
 from gpf.model import Entry, fmt_datetime, resource_id, slug
 from gpf.rules import uncurated_formats
@@ -257,7 +257,7 @@ def _build_product(ctx: Ctx, product, entry, prod_dir, title, theme_label,
                    cloud_html: str = "") -> None:
     """Fiche produit : crawl de l'arborescence, puis insertion en haut de la page de
     l'en-tête du produit et de l'encart `cloud_html`."""
-    build_dir(ctx, entry.href, prod_dir, _product_crumbs(theme_label, title), depth=1)
+    crawl_product(ctx, entry.href, prod_dir, _product_crumbs(theme_label, title))
     cloud_section = f"{_CLOUD_START}{cloud_html}{_CLOUD_END}" if cloud_html else ""
     header = render.product_header(product) + cloud_section + "<hr>"
     _prepend_body(os.path.join(prod_dir, "index.html"), header)
